@@ -23,6 +23,7 @@
 #include <QUrl>
 #include <QtMath>
 #include <cmath>
+#include <utility>
 
 CanvasItem::CanvasItem(QQuickItem *parent)
     : QQuickPaintedItem(parent)
@@ -41,6 +42,7 @@ CanvasItem::CanvasItem(QQuickItem *parent)
             PenFeedback::suppressForWindow(window);
         }
     });
+    connect(this, &CanvasItem::viewChanged, this, [this]() { invalidateRenderCache(); });
     updateCursor();
 }
 
@@ -52,9 +54,20 @@ void CanvasItem::setController(BoardController *controller)
         QObject::disconnect(m_controller, nullptr, this, nullptr);
     m_controller = controller;
     if (m_controller) {
-        connect(m_controller, &BoardController::strokesChanged, this, [this]() { update(); });
+        connect(m_controller, &BoardController::strokeCommitted, this, [this](const Stroke &stroke) {
+            m_cacheAppendPending = true;
+            appendCommittedStrokeToCache(stroke);
+        });
+        connect(m_controller, &BoardController::strokesChanged, this, [this]() {
+            if (m_cacheAppendPending)
+                m_cacheAppendPending = false;
+            else
+                invalidateRenderCache();
+            update();
+        });
         connect(m_controller, &BoardController::eraserChanged, this, &CanvasItem::updateCursor);
         connect(m_controller, &BoardController::imagesChanged, this, [this]() {
+            invalidateRenderCache();
             update();
             notifySelectionOverlay();
         });
@@ -70,10 +83,13 @@ void CanvasItem::setController(BoardController *controller)
         connect(m_controller, &BoardController::currentPageChanged, this, [this]() {
             m_imageCache.clear();
             m_imageDragMode = ImageDragMode::None;
+            invalidateRenderCache();
             update();
             notifySelectionOverlay();
         });
     }
+    m_cacheAppendPending = false;
+    invalidateRenderCache();
     updateCursor();
     emit controllerChanged();
     update();
@@ -229,6 +245,7 @@ void CanvasItem::beginImageInteraction(const QPointF &position)
                 m_dragHandle = handle;
                 m_imageDragMode = ImageDragMode::Resize;
                 m_imageDragStartWorld = screenToWorld(position);
+                invalidateRenderCache();
                 update();
                 return;
             }
@@ -249,6 +266,7 @@ void CanvasItem::beginImageInteraction(const QPointF &position)
     m_dragPreview = *image;
     m_imageDragMode = ImageDragMode::Move;
     m_imageDragStartWorld = screenToWorld(position);
+    invalidateRenderCache();
     update();
 }
 
@@ -295,6 +313,7 @@ void CanvasItem::finishImageInteraction()
     m_dragHandle = -1;
     if (m_controller && (preview.center != original.center || preview.size != original.size))
         m_controller->updateImageTransform(id, preview.center, preview.size);
+    invalidateRenderCache();
     notifySelectionOverlay();
     update();
 }
@@ -415,32 +434,88 @@ void CanvasItem::drawStroke(QPainter *painter, const Stroke &stroke, bool previe
     painter->restore();
 }
 
+void CanvasItem::invalidateRenderCache()
+{
+    m_renderCacheDirty = true;
+}
+
+void CanvasItem::drawDocumentToCache(QPainter &painter)
+{
+    // Embedded images sit above the paper and below both highlighter and ink, so
+    // every pen can annotate directly over a pasted picture.
+    for (const ImageObject &image : m_controller->document().images()) {
+        if (m_imageDragMode != ImageDragMode::None && image.id == m_dragImageId)
+            continue;
+        drawEmbeddedImage(&painter, image);
+    }
+
+    const QVector<Stroke> &strokes = m_controller->document().strokes();
+    for (const Stroke &stroke : strokes) {
+        if (stroke.brush.highlighter)
+            drawStroke(&painter, stroke, false);
+    }
+    for (const Stroke &stroke : strokes) {
+        if (!stroke.brush.highlighter)
+            drawStroke(&painter, stroke, false);
+    }
+}
+
+void CanvasItem::ensureRenderCache()
+{
+    if (!m_controller || width() <= 0 || height() <= 0)
+        return;
+    const qreal dpr = m_window ? m_window->effectiveDevicePixelRatio() : 1.0;
+    const QSize pixelSize(qMax(1, qCeil(width() * dpr)), qMax(1, qCeil(height() * dpr)));
+    if (!m_renderCacheDirty && m_renderCache.size() == pixelSize
+        && qFuzzyCompare(m_renderCacheDpr, dpr))
+        return;
+
+    QImage cache(pixelSize, QImage::Format_ARGB32_Premultiplied);
+    cache.setDevicePixelRatio(dpr);
+    cache.fill(Qt::transparent);
+    QPainter cachePainter(&cache);
+    cachePainter.setRenderHint(QPainter::Antialiasing, true);
+    drawDocumentToCache(cachePainter);
+    cachePainter.end();
+
+    m_renderCache = std::move(cache);
+    m_renderCacheDpr = dpr;
+    m_renderCacheDirty = false;
+    ++m_renderCacheBuilds;
+}
+
+void CanvasItem::appendCommittedStrokeToCache(const Stroke &stroke)
+{
+    if (stroke.brush.highlighter) {
+        // A new highlighter may belong underneath existing ink, so rebuild layers.
+        invalidateRenderCache();
+        return;
+    }
+    if (!renderCacheReady() || m_renderCacheDirty || m_renderCache.isNull())
+        return;
+    QPainter cachePainter(&m_renderCache);
+    cachePainter.setRenderHint(QPainter::Antialiasing, true);
+    drawStroke(&cachePainter, stroke, false);
+    cachePainter.end();
+    ++m_cachedStrokeAppends;
+}
+
 void CanvasItem::paint(QPainter *painter)
 {
     if (!m_controller)
         return;
 
-    // Embedded images sit above the paper and below both highlighter and ink, so
-    // every pen can annotate directly over a pasted picture.
-    for (const ImageObject &image : m_controller->document().images()) {
-        const ImageObject *shown = displayedImage(image.id);
-        if (shown)
-            drawEmbeddedImage(painter, *shown);
-    }
+    // The interactive path only blits one committed-page texture and renders the
+    // current stroke. Expensive Catmull sampling is never repeated for history.
+    ensureRenderCache();
+    if (!m_renderCache.isNull())
+        painter->drawImage(QPointF(0, 0), m_renderCache);
 
-    const QVector<Stroke> &strokes = m_controller->document().strokes();
-    // Highlighters form a lower layer. Ink stays crisp even if a highlighter is added later.
-    for (const Stroke &stroke : strokes) {
-        if (stroke.brush.highlighter)
-            drawStroke(painter, stroke, false);
-    }
-    if (m_drawing && m_activeStroke.brush.highlighter)
-        drawStroke(painter, m_activeStroke, true);
-    for (const Stroke &stroke : strokes) {
-        if (!stroke.brush.highlighter)
-            drawStroke(painter, stroke, false);
-    }
-    if (m_drawing && !m_activeStroke.brush.highlighter)
+    // During image transforms the cache omits the moving image; draw its preview above it.
+    if (m_imageDragMode != ImageDragMode::None)
+        drawEmbeddedImage(painter, m_dragPreview);
+
+    if (m_drawing)
         drawStroke(painter, m_activeStroke, true);
     if (m_controller->selectionTool() && m_controller->hasSelectedImage())
         drawImageSelection(painter);

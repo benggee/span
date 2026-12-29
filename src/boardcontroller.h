@@ -82,6 +82,7 @@ signals:
     void selectionToolChanged();
     void imagesChanged();
     void selectionChanged();
+    void strokeCommitted(const Stroke &stroke);
 
 private:
     struct Edit
@@ -99,7 +100,7 @@ private:
     StrokeBrush brushForPreset(int index) const;
     void applyUndo(Edit edit);
     void applyRedo(Edit edit);
-    void notifyDocumentChanged();
+    void notifyDocumentChanged(bool imagesWereChanged = false);
     void refreshPages();
     void clearHistory();
     bool assignDocument(Document document);

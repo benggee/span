@@ -6,10 +6,12 @@
 #include <numbers>
 
 namespace {
-constexpr qreal MinCutoff = 1.4;
-constexpr qreal Beta = 0.03;
-constexpr qreal DerivativeCutoff = 1.2;
-constexpr qreal PressureTimeConstant = 0.024;
+// Responsive stylus defaults: keep slow-motion stabilisation while allowing fast
+// strokes to raise the cutoff quickly enough to avoid perceptible nib lag.
+constexpr qreal MinCutoff = 3.2;
+constexpr qreal Beta = 0.045;
+constexpr qreal DerivativeCutoff = 1.4;
+constexpr qreal PressureTimeConstant = 0.012;
 constexpr qreal ScreenSampleSpacing = 3.0;
 
 QPointF catmullRom(const QPointF &p0, const QPointF &p1, const QPointF &p2, const QPointF &p3, qreal t)

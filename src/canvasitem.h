@@ -31,6 +31,9 @@ public:
     QPointF viewCenter() const { return m_center; }
     bool isDrawing() const { return m_drawing || m_erasing; }
     QRectF selectedImageScreenRect() const;
+    int renderCacheBuilds() const { return m_renderCacheBuilds; }
+    int cachedStrokeAppends() const { return m_cachedStrokeAppends; }
+    bool renderCacheReady() const { return !m_renderCache.isNull() && !m_renderCacheDirty; }
 
     Q_INVOKABLE void zoomIn();
     Q_INVOKABLE void zoomOut();
@@ -84,6 +87,10 @@ private:
     void continueImageInteraction(const QPointF &position);
     void finishImageInteraction();
     void notifySelectionOverlay();
+    void invalidateRenderCache();
+    void ensureRenderCache();
+    void appendCommittedStrokeToCache(const Stroke &stroke);
+    void drawDocumentToCache(QPainter &painter);
 
     BoardController *m_controller = nullptr;
     QPointF m_center;
@@ -106,6 +113,12 @@ private:
     bool m_tabletForwardedToUi = false;
     QCursor m_fineCrossCursor;
     QHash<QString, QImage> m_imageCache;
+    QImage m_renderCache;
+    bool m_renderCacheDirty = true;
+    bool m_cacheAppendPending = false;
+    int m_renderCacheBuilds = 0;
+    int m_cachedStrokeAppends = 0;
+    qreal m_renderCacheDpr = 1.0;
     enum class ImageDragMode { None, Move, Resize };
     ImageDragMode m_imageDragMode = ImageDragMode::None;
     QString m_dragImageId;

@@ -328,7 +328,8 @@ void BoardController::commitStroke(Stroke stroke)
     edit.index = index;
     m_undo.push_back(std::move(edit));
     m_redo.clear();
-    notifyDocumentChanged();
+    emit strokeCommitted(stored);
+    notifyDocumentChanged(false);
 }
 
 bool BoardController::eraseAt(const QPointF &worldPosition, qreal radius)
@@ -349,7 +350,7 @@ bool BoardController::eraseAt(const QPointF &worldPosition, qreal radius)
             edit.index = i;
             m_undo.push_back(std::move(edit));
             m_redo.clear();
-            notifyDocumentChanged();
+            notifyDocumentChanged(false);
             return true;
         }
         return false;
@@ -392,7 +393,7 @@ QString BoardController::addImage(ImageObject image)
     m_redo.clear();
     m_selectedImageId = id;
     emit selectionChanged();
-    notifyDocumentChanged();
+    notifyDocumentChanged(true);
     return id;
 }
 
@@ -413,7 +414,7 @@ bool BoardController::updateImageTransform(const QString &imageId, const QPointF
     m_document.replaceImage(updated);
     m_undo.push_back(std::move(edit));
     m_redo.clear();
-    notifyDocumentChanged();
+    notifyDocumentChanged(true);
     return true;
 }
 
@@ -444,7 +445,7 @@ bool BoardController::flipSelectedImage(bool horizontal)
     m_document.replaceImage(edit.afterImage);
     m_undo.push_back(std::move(edit));
     m_redo.clear();
-    notifyDocumentChanged();
+    notifyDocumentChanged(true);
     return true;
 }
 
@@ -463,7 +464,7 @@ bool BoardController::deleteSelectedImage()
     m_undo.push_back(std::move(edit));
     m_redo.clear();
     clearSelection();
-    notifyDocumentChanged();
+    notifyDocumentChanged(true);
     return true;
 }
 
@@ -521,8 +522,10 @@ void BoardController::undo()
         return;
     Edit edit = m_undo.back();
     m_undo.pop_back();
+    const bool imageEdit = edit.kind == Edit::Kind::AddImage || edit.kind == Edit::Kind::RemoveImage
+                           || edit.kind == Edit::Kind::UpdateImage;
     applyUndo(edit);
-    notifyDocumentChanged();
+    notifyDocumentChanged(imageEdit);
 }
 
 void BoardController::redo()
@@ -531,8 +534,10 @@ void BoardController::redo()
         return;
     Edit edit = m_redo.back();
     m_redo.pop_back();
+    const bool imageEdit = edit.kind == Edit::Kind::AddImage || edit.kind == Edit::Kind::RemoveImage
+                           || edit.kind == Edit::Kind::UpdateImage;
     applyRedo(edit);
-    notifyDocumentChanged();
+    notifyDocumentChanged(imageEdit);
 }
 
 void BoardController::setTitle(const QString &title)
@@ -560,10 +565,11 @@ bool BoardController::saveNow()
     return saved;
 }
 
-void BoardController::notifyDocumentChanged()
+void BoardController::notifyDocumentChanged(bool imagesWereChanged)
 {
     emit strokesChanged();
-    emit imagesChanged();
+    if (imagesWereChanged)
+        emit imagesChanged();
     emit undoStateChanged();
     saveNow();
 }

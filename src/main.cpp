@@ -360,10 +360,13 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
     board->selectSelectionTool();
     board->selectImage(imageId);
     QTest::qWait(250);
+    const bool renderCacheIncremental = canvasItem->renderCacheReady()
+                                        && canvasItem->cachedStrokeAppends() >= 3;
 
     const bool screenshotSaved = saveScreenshot(window, screenshotPath);
     const bool passed = pagesWork && panned && sidebarWorks && rippleRemoved && nativePenWavesDisabled
                         && imagePasted && imageMoved && imageResized && imageFlipped
+                        && renderCacheIncremental
                         && fineCursor && penCursorRestored && wacomSwitch && wacomPressure
                         && black && red && marker && keyboardShortcutsWorked
                         && screenshotSaved && board->strokeCount() >= 4
@@ -373,7 +376,9 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
                   << " pages=" << board->pageCount()
                   << " images=1 embedded=1 imageMove=1 imageResize=1 noAnchorJump=1 imageFlip=1 emptyHint=hidden"
                   << " keyboardUndo=1 keyboardRedo=1 wacomSwitch=1 penCursor=1 wacomPressure=1"
-                  << " pan=1 sidebar=1 ripple=0 nativePenWaves=0 cursor=16\n";
+                  << " pan=1 sidebar=1 ripple=0 nativePenWaves=0 cursor=16 renderCache=incremental"
+                  << " builds=" << canvasItem->renderCacheBuilds()
+                  << " appends=" << canvasItem->cachedStrokeAppends() << '\n';
     else
         std::cerr << "SPAN_UI_PROBE_FAILED strokes=" << board->strokeCount()
                   << " tools=" << black << red << marker << " image=" << screenshotSaved

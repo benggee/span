@@ -629,10 +629,23 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event)
     if (event->type() == QEvent::KeyPress) {
         auto *keyEvent = static_cast<QKeyEvent *>(event);
         QQuickItem *focused = m_window ? m_window->activeFocusItem() : nullptr;
-        if (keyEvent->matches(QKeySequence::Paste) && (!focused || focused == this)) {
-            pasteFromClipboard();
-            keyEvent->accept();
-            return true;
+        const bool canvasHasShortcutContext = !focused || focused == this;
+        if (canvasHasShortcutContext && m_controller) {
+            if (keyEvent->matches(QKeySequence::Undo)) {
+                m_controller->undo();
+                keyEvent->accept();
+                return true;
+            }
+            if (keyEvent->matches(QKeySequence::Redo)) {
+                m_controller->redo();
+                keyEvent->accept();
+                return true;
+            }
+            if (keyEvent->matches(QKeySequence::Paste)) {
+                pasteFromClipboard();
+                keyEvent->accept();
+                return true;
+            }
         }
     }
     if (event->type() == QEvent::TabletPress || event->type() == QEvent::TabletMove

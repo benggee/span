@@ -344,6 +344,19 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
     draw({{-80, 82}, {-52, 50}, {-20, 22}, {15, 8}, {48, 14}, {79, 40}, {103, 79}});
     const bool marker = selectPreset(3);
     draw({{30, 68}, {78, 63}, {126, 61}, {173, 63}});
+    const int strokesBeforeShortcuts = board->strokeCount();
+    QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+    QTest::qWait(35);
+    const bool undoShortcutWorked = board->strokeCount() == strokesBeforeShortcuts - 1 && board->canRedo();
+    QTest::keyClick(window, Qt::Key_Y, Qt::ControlModifier);
+    QTest::qWait(35);
+    const bool redoShortcutWorked = board->strokeCount() == strokesBeforeShortcuts;
+    QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+    QTest::qWait(35);
+    QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+    QTest::qWait(35);
+    const bool alternateRedoWorked = board->strokeCount() == strokesBeforeShortcuts;
+    const bool keyboardShortcutsWorked = undoShortcutWorked && redoShortcutWorked && alternateRedoWorked;
     board->selectSelectionTool();
     board->selectImage(imageId);
     QTest::qWait(250);
@@ -352,13 +365,15 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
     const bool passed = pagesWork && panned && sidebarWorks && rippleRemoved && nativePenWavesDisabled
                         && imagePasted && imageMoved && imageResized && imageFlipped
                         && fineCursor && penCursorRestored && wacomSwitch && wacomPressure
-                        && black && red && marker && screenshotSaved && board->strokeCount() >= 4
+                        && black && red && marker && keyboardShortcutsWorked
+                        && screenshotSaved && board->strokeCount() >= 4
                         && board->imageCount() == 1;
     if (passed)
         std::cout << "SPAN_UI_PROBE_OK strokes=" << board->strokeCount()
                   << " pages=" << board->pageCount()
                   << " images=1 embedded=1 imageMove=1 imageResize=1 noAnchorJump=1 imageFlip=1 emptyHint=hidden"
-                  << " wacomSwitch=1 penCursor=1 wacomPressure=1 pan=1 sidebar=1 ripple=0 nativePenWaves=0 cursor=16\n";
+                  << " keyboardUndo=1 keyboardRedo=1 wacomSwitch=1 penCursor=1 wacomPressure=1"
+                  << " pan=1 sidebar=1 ripple=0 nativePenWaves=0 cursor=16\n";
     else
         std::cerr << "SPAN_UI_PROBE_FAILED strokes=" << board->strokeCount()
                   << " tools=" << black << red << marker << " image=" << screenshotSaved
@@ -369,7 +384,7 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
                   << " penCursor=" << penCursorRestored
                   << " wacomPressure=" << wacomPressure << " imagePasted=" << imagePasted
                   << " imageMoved=" << imageMoved << " imageResized=" << imageResized
-                  << " imageFlipped=" << imageFlipped << '\n';
+                  << " imageFlipped=" << imageFlipped << " shortcuts=" << keyboardShortcutsWorked << '\n';
     application.exit(passed ? 0 : 3);
 }
 }

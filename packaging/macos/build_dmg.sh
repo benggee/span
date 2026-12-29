@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${1:-${ROOT_DIR}/build-release}"
 DIST_DIR="${2:-${ROOT_DIR}/dist}"
-VERSION="$(sed -n 's/^project(Span VERSION \([^ ]*\)).*/\1/p' "${ROOT_DIR}/CMakeLists.txt")"
+VERSION="$(awk '/^project\(Span VERSION / {print $3}' "${ROOT_DIR}/CMakeLists.txt")"
 ARCH="$(uname -m)"
 
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" \

@@ -18,7 +18,7 @@ jobs:
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: "6.11.2"
+          version: "6.8.3"
           arch: win64_msvc2022_64
           cache: true
 
@@ -53,14 +53,14 @@ jobs:
           if-no-files-found: error
 
   macos-dmg:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: "6.11.2"
+          version: "6.8.3"
           arch: clang_64
           cache: true
 

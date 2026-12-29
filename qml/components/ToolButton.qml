@@ -8,6 +8,7 @@ Button {
     property bool selected: false
     property string accessibleLabel: ""
     property color glyphColor: Theme.textPrimary
+    property int cornerRadius: 12
 
     implicitWidth: 42
     implicitHeight: 42
@@ -19,7 +20,7 @@ Button {
     Accessible.name: accessibleLabel
 
     background: Rectangle {
-        radius: 12
+        radius: control.cornerRadius
         color: control.selected
                ? Theme.accentSoft
                : control.down ? Theme.pressed

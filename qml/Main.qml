@@ -32,31 +32,19 @@ ApplicationWindow {
         }
     }
 
-    // The sheet reaches almost to the screen edge. All controls live above it,
-    // so the tool dock reads as a notch inset into the paper instead of a header.
+    // The sheet fills the complete client area with square corners. Controls are
+    // overlaid on the paper, without a surrounding dark gutter or header row.
     Rectangle {
         id: canvasSurface
         anchors.fill: parent
-        anchors.margins: 10
-        radius: 22
+        radius: 0
         color: Theme.paper
         clip: true
-
-        Rectangle {
-            anchors.fill: parent
-            radius: parent.radius
-            color: "transparent"
-            border.width: 1
-            border.color: "#FFFFFF"
-            opacity: 0.55
-            z: 4
-        }
 
         CanvasItem {
             id: canvas
             objectName: "canvasItem"
             anchors.fill: parent
-            anchors.margins: 1
             controller: board
             focus: true
             z: 1
@@ -154,6 +142,7 @@ ApplicationWindow {
                 selected: true
                 width: 42
                 height: 42
+                cornerRadius: Theme.panelRadius
                 anchors.verticalCenter: parent.verticalCenter
                 onClicked: window.sidebarOpen = !window.sidebarOpen
             }

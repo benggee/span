@@ -8,7 +8,7 @@ Rectangle {
     property var board
     objectName: "pageSidebar"
     color: Theme.raised
-    radius: 18
+    radius: Theme.panelRadius
     border.width: 1
     border.color: Theme.toolbarBorder
 
@@ -18,7 +18,7 @@ Rectangle {
         anchors.topMargin: 4
         anchors.leftMargin: 3
         anchors.rightMargin: 3
-        radius: 18
+        radius: Theme.panelRadius
         color: "#000000"
         opacity: 0.28
     }

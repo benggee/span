@@ -28,4 +28,5 @@ QtObject {
 
     readonly property int fastDuration: 120
     readonly property int normalDuration: 170
+    readonly property int panelRadius: 6
 }

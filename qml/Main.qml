@@ -147,17 +147,15 @@ ApplicationWindow {
             spacing: 10
             z: 3
 
-            Image {
-                objectName: "brandLogo"
-                source: "qrc:/qt/qml/Span/assets/branding/span-logo-128.png"
+            ToolButton {
+                objectName: "sidebarToggle"
+                accessibleLabel: window.sidebarOpen ? "收起白板页侧栏" : "显示白板页侧栏"
+                text: window.sidebarOpen ? "‹" : "☰"
+                selected: true
                 width: 42
                 height: 42
-                sourceSize: Qt.size(84, 84)
-                fillMode: Image.PreserveAspectFit
-                smooth: true
-                mipmap: true
                 anchors.verticalCenter: parent.verticalCenter
-                Accessible.name: "span"
+                onClicked: window.sidebarOpen = !window.sidebarOpen
             }
 
             Column {
@@ -206,16 +204,6 @@ ApplicationWindow {
                 }
             }
 
-            ToolButton {
-                objectName: "sidebarToggle"
-                accessibleLabel: window.sidebarOpen ? "收起白板页侧栏" : "显示白板页侧栏"
-                text: window.sidebarOpen ? "‹" : "☰"
-                selected: true
-                width: 36
-                height: 36
-                anchors.verticalCenter: parent.verticalCenter
-                onClicked: window.sidebarOpen = !window.sidebarOpen
-            }
         }
 
         Sidebar {

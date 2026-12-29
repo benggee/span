@@ -1,0 +1,17 @@
+/build/
+/artifacts/
+/dist/
+/.qt/
+/.qtc/
+*.user
+*.autosave
+
+# Local development notes and AI operating context stay out of the public tree.
+/AGENTS.md
+/STATUS.md
+/PRODUCT-PLAN.md
+/docs/
+/one-note.png
+
+__pycache__/
+*.pyc

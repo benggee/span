@@ -1,0 +1,74 @@
+name: Package span
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.11.2"
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Enable MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis --yes --no-progress
+
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR" `
+            -DBUILD_TESTING=ON
+          cmake --build build --parallel
+
+      - name: Verify core behavior
+        shell: pwsh
+        run: ctest --test-dir build -R span_core_tests --output-on-failure
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: cpack --config build/CPackConfig.cmake -G NSIS -C Release -B dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: span-windows-installer
+          path: dist/*.exe
+          if-no-files-found: error
+
+  macos-dmg:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.11.2"
+          arch: clang_64
+          cache: true
+
+      - name: Build signed ad-hoc macOS disk image
+        run: bash packaging/macos/build_dmg.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: span-macos-dmg
+          path: dist/*.dmg
+          if-no-files-found: error

@@ -125,7 +125,6 @@ Item {
 
                     HoverHandler {
                         id: hover
-                        cursorShape: Qt.PointingHandCursor
                     }
 
                     TapHandler {
@@ -188,7 +187,6 @@ Item {
 
                 HoverHandler {
                     id: eraserHover
-                    cursorShape: Qt.PointingHandCursor
                 }
 
                 TapHandler {

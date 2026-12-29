@@ -302,6 +302,9 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
     }
     const bool wacomSwitch = gotBluePoint && board->activePreset() == 1 && !board->eraser()
                              && board->strokeCount() == beforeTabletClick;
+    const QCursor penCursor = canvasItem->cursor();
+    const bool penCursorRestored = !penCursor.pixmap().isNull() && penCursor.pixmap().width() <= 16
+                                   && penCursor.pixmap().height() <= 16;
 
     // Draw the blue stroke through the tablet path to exercise pressure changing
     // along one line. The remaining strokes use the ordinary mouse path.
@@ -348,14 +351,14 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
     const bool screenshotSaved = saveScreenshot(window, screenshotPath);
     const bool passed = pagesWork && panned && sidebarWorks && rippleRemoved && nativePenWavesDisabled
                         && imagePasted && imageMoved && imageResized && imageFlipped
-                        && fineCursor && wacomSwitch && wacomPressure
+                        && fineCursor && penCursorRestored && wacomSwitch && wacomPressure
                         && black && red && marker && screenshotSaved && board->strokeCount() >= 4
                         && board->imageCount() == 1;
     if (passed)
         std::cout << "SPAN_UI_PROBE_OK strokes=" << board->strokeCount()
                   << " pages=" << board->pageCount()
                   << " images=1 embedded=1 imageMove=1 imageResize=1 noAnchorJump=1 imageFlip=1 emptyHint=hidden"
-                  << " wacomSwitch=1 wacomPressure=1 pan=1 sidebar=1 ripple=0 nativePenWaves=0 cursor=16\n";
+                  << " wacomSwitch=1 penCursor=1 wacomPressure=1 pan=1 sidebar=1 ripple=0 nativePenWaves=0 cursor=16\n";
     else
         std::cerr << "SPAN_UI_PROBE_FAILED strokes=" << board->strokeCount()
                   << " tools=" << black << red << marker << " image=" << screenshotSaved
@@ -363,6 +366,7 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
                   << " ripple=" << rippleRemoved << " cursor=" << fineCursor
                   << " nativePenWavesDisabled=" << nativePenWavesDisabled
                   << " wacomSwitch=" << wacomSwitch << " gotPoint=" << gotBluePoint
+                  << " penCursor=" << penCursorRestored
                   << " wacomPressure=" << wacomPressure << " imagePasted=" << imagePasted
                   << " imageMoved=" << imageMoved << " imageResized=" << imageResized
                   << " imageFlipped=" << imageFlipped << '\n';

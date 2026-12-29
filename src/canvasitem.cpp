@@ -6,6 +6,7 @@
 #include <QBuffer>
 #include <QClipboard>
 #include <QGuiApplication>
+#include <QHoverEvent>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMimeData>
@@ -607,6 +608,20 @@ void CanvasItem::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
     event->ignore();
+}
+
+void CanvasItem::hoverEnterEvent(QHoverEvent *event)
+{
+    // Reassert the canvas cursor whenever the pointer returns from QML chrome.
+    // This prevents a cached hand or arrow from surviving a tool switch.
+    updateCursor();
+    QQuickPaintedItem::hoverEnterEvent(event);
+}
+
+void CanvasItem::hoverMoveEvent(QHoverEvent *event)
+{
+    updateCursor();
+    QQuickPaintedItem::hoverMoveEvent(event);
 }
 
 bool CanvasItem::eventFilter(QObject *watched, QEvent *event)

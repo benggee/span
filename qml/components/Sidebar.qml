@@ -235,7 +235,6 @@ Rectangle {
 
                         HoverHandler {
                             id: rowHover
-                            cursorShape: pageRow.selected ? Qt.IBeamCursor : Qt.PointingHandCursor
                         }
 
                         TapHandler {

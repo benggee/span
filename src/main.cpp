@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QClipboard>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
@@ -40,6 +41,365 @@ QString exerciseArgument(const QStringList &arguments)
     if (index >= 0 && index + 1 < arguments.size())
         return arguments.at(index + 1);
     return {};
+}
+
+Stroke makeBenchmarkStroke(int serial, int sampleCount, double spacing, const QColor &color)
+{
+    Stroke stroke;
+    stroke.id = QStringLiteral("bench-%1").arg(serial);
+    stroke.origin = QPointF(-420.0 + (serial * 47) % 240, -260.0 + (serial * 71) % 160);
+    stroke.brush.color = color;
+    stroke.brush.width = 4.0;
+    stroke.brush.opacity = 1.0;
+    stroke.samples.reserve(sampleCount);
+    for (int i = 0; i < sampleCount; ++i) {
+        const qreal x = i * spacing;
+        const qreal y = 18.0 * std::sin(i * 0.19) + 7.0 * std::cos(i * 0.43);
+        stroke.samples.append({QPointF(x, y), 0.35F + 0.5F * static_cast<float>(0.5 + 0.5 * std::sin(i * 0.11)),
+                               i * 8});
+    }
+    return stroke;
+}
+
+QByteArray makeBenchmarkContent(BoardController *board)
+{
+    const QVector<QColor> colors = {QColor(QStringLiteral("#25272B")), QColor(QStringLiteral("#2E63D9")),
+                                    QColor(QStringLiteral("#D64F49"))};
+    QElapsedTimer timer;
+    timer.start();
+    for (int i = 0; i < 80; ++i)
+        board->commitStroke(makeBenchmarkStroke(i, 80, 2.2, colors.at(i % colors.size())));
+    return QByteArray::number(timer.nsecsElapsed() / 1.0e6, 'f', 1);
+}
+
+void printTiming(const char *name, qint64 count, qint64 totalNs, qint64 maxNs)
+{
+    const double averageMs = count > 0 ? totalNs / 1.0e6 / count : 0.0;
+    std::cout << name << "Frames=" << count << ' ' << name << "AvgMs=" << averageMs << ' ' << name
+              << "MaxMs=" << maxNs / 1.0e6 << ' ';
+}
+
+struct InkPosition
+{
+    qint64 pixels = 0;
+    QPointF centroid;
+};
+
+InkPosition inkPositionInSceneRect(const QImage &frame, QQuickWindow *window, const QRectF &sceneRect)
+{
+    InkPosition result;
+    if (frame.isNull() || !window || sceneRect.isEmpty())
+        return result;
+    const qreal scaleX = frame.width() / qreal(qMax(1, window->width()));
+    const qreal scaleY = frame.height() / qreal(qMax(1, window->height()));
+    const QRect pixelRect = QRectF(sceneRect.x() * scaleX, sceneRect.y() * scaleY,
+                                   sceneRect.width() * scaleX, sceneRect.height() * scaleY)
+                                .toAlignedRect()
+                                .intersected(frame.rect());
+    qreal sumX = 0.0;
+    qreal sumY = 0.0;
+    for (int y = pixelRect.top(); y <= pixelRect.bottom(); ++y) {
+        for (int x = pixelRect.left(); x <= pixelRect.right(); ++x) {
+            const QColor color = frame.pixelColor(x, y);
+            if (qGray(color.rgb()) < 128) {
+                ++result.pixels;
+                sumX += x;
+                sumY += y;
+            }
+        }
+    }
+    if (result.pixels > 0)
+        result.centroid = QPointF(sumX / result.pixels, sumY / result.pixels);
+    return result;
+}
+
+void zoomDrawProbe(QGuiApplication &application, QQuickWindow *window, const QString &prefix)
+{
+    auto *canvas = window->findChild<QQuickItem *>(QStringLiteral("canvasItem"));
+    auto *board = window->findChild<BoardController *>(QStringLiteral("boardController"));
+    auto *canvasItem = qobject_cast<CanvasItem *>(canvas);
+    if (!canvas || !board || !canvasItem) {
+        std::cerr << "SPAN_ZOOM_PROBE_FAILED missing-objects\n";
+        application.exit(3);
+        return;
+    }
+    QPointingDevice penDevice(QStringLiteral("Zoom probe pen"), 93001, QInputDevice::DeviceType::Stylus,
+                              QPointingDevice::PointerType::Pen,
+                              QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 1);
+    auto sendTablet = [window, &penDevice](QEvent::Type type, const QPointF &position, qreal pressure,
+                                           Qt::MouseButton button, Qt::MouseButtons buttons) {
+        const QPoint global = window->mapToGlobal(position.toPoint());
+        QTabletEvent event(type, &penDevice, position, QPointF(global), pressure, 0.0F, 0.0F, 0.0F, 0.0F,
+                           0.0F, Qt::NoModifier, button, buttons);
+        QCoreApplication::sendEvent(window, &event);
+    };
+    auto sendWheel = [canvas](const QPointF &local, int angle) {
+        const QPointF global = canvas->mapToGlobal(local);
+        QWheelEvent event(local, global, QPoint(), QPoint(0, angle), Qt::NoButton, Qt::ControlModifier,
+                          Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(canvas, &event);
+    };
+    board->selectPreset(0);
+    QTest::qWait(120);
+    const qreal beforeZoom = canvasItem->zoom();
+
+    // Stay clear of the sidebar and toolbar at every supported window size, so
+    // the ink mask below contains only the test stroke.
+    const QPointF baseLocal(qMax(canvas->width() * 0.5, 520.0), canvas->height() * 0.5);
+    const QPointF baseScene = canvas->mapToScene(baseLocal);
+    const QRectF strokeRegion(baseScene.x() - 170.0, baseScene.y() - 130.0, 370.0, 320.0);
+    const QVector<QPointF> offsets = {QPointF(-120, -80), QPointF(-85, -50), QPointF(-45, -10),
+                                      QPointF(0, 50), QPointF(40, 100), QPointF(95, 130),
+                                      QPointF(150, 140)};
+
+    auto runStroke = [&](const QString &label, qreal *centroidDelta, qreal *expectedDeltaOut) {
+        if (board->strokeCount() != 0)
+            board->undo();
+        QTest::qWait(80);
+        const QPointF start = baseScene + offsets.front();
+        sendTablet(QEvent::TabletPress, start, 0.6, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i < offsets.size(); ++i) {
+            QTest::qWait(25);
+            sendTablet(QEvent::TabletMove, baseScene + offsets.at(i), 0.4 + 0.05 * i,
+                       Qt::NoButton, Qt::LeftButton);
+        }
+        QTest::qWait(90);
+        const QImage liveFrame = window->grabWindow();
+        const InkPosition liveInk = inkPositionInSceneRect(liveFrame, window, strokeRegion);
+        sendTablet(QEvent::TabletRelease, baseScene + offsets.back(), 0.0, Qt::LeftButton, Qt::NoButton);
+        QTest::qWait(120);
+        const QImage committedFrame = window->grabWindow();
+        const InkPosition committedInk = inkPositionInSceneRect(committedFrame, window, strokeRegion);
+        if (!liveFrame.isNull())
+            liveFrame.save(prefix + QStringLiteral("-") + label + QStringLiteral("-live.png"));
+        if (!committedFrame.isNull())
+            committedFrame.save(prefix + QStringLiteral("-") + label + QStringLiteral("-committed.png"));
+        *centroidDelta = liveInk.pixels > 0 && committedInk.pixels > 0
+                             ? QLineF(liveInk.centroid, committedInk.centroid).length()
+                             : 1.0e9;
+
+        // The committed ink must also land where the current view transform
+        // projects the stored world-space stroke. This catches a shifted tile
+        // grid even when preview and commit are wrong in the same way.
+        qreal expectedDelta = 1.0e9;
+        if (board->strokeCount() == 1) {
+            const Stroke &stroke = board->document().strokeAt(0);
+            const qreal frameScaleX = committedFrame.width() / qreal(qMax(1, window->width()));
+            const qreal frameScaleY = committedFrame.height() / qreal(qMax(1, window->height()));
+            const QPointF localCenter(canvas->width() * 0.5, canvas->height() * 0.5);
+            QPointF previousPixel;
+            bool hasPrevious = false;
+            qreal weightSum = 0.0;
+            qreal sumX = 0.0;
+            qreal sumY = 0.0;
+            QPointF firstPixel;
+            for (const InkSample &sample : stroke.samples) {
+                const QPointF local = (stroke.origin + sample.offset - canvasItem->viewCenter())
+                                          * canvasItem->zoom() + localCenter;
+                const QPointF scene = canvas->mapToScene(local);
+                const QPointF pixel(scene.x() * frameScaleX, scene.y() * frameScaleY);
+                if (!hasPrevious) {
+                    firstPixel = pixel;
+                    hasPrevious = true;
+                } else {
+                    const qreal length = QLineF(previousPixel, pixel).length();
+                    if (length > 0.0) {
+                        const QPointF middle = (previousPixel + pixel) * 0.5;
+                        sumX += middle.x() * length;
+                        sumY += middle.y() * length;
+                        weightSum += length;
+                    }
+                }
+                previousPixel = pixel;
+            }
+            const QPointF expectedCentroid = weightSum > 0.0
+                                                 ? QPointF(sumX / weightSum, sumY / weightSum)
+                                                 : firstPixel;
+            if (committedInk.pixels > 0)
+                expectedDelta = QLineF(committedInk.centroid, expectedCentroid).length();
+        }
+        *expectedDeltaOut = expectedDelta;
+        std::cout << "  " << label.toStdString() << " zoom=" << canvasItem->zoom()
+                  << " livePixels=" << liveInk.pixels << " committedPixels=" << committedInk.pixels
+                  << " liveShiftPx=" << *centroidDelta << " expectedShiftPx=" << expectedDelta
+                  << '\n';
+        // The release handler intentionally rejoins the lifted nib to the true
+        // raw endpoint, so live and committed may differ by a few pixels there.
+        return board->strokeCount() == 1 && liveInk.pixels > 100 && committedInk.pixels > 100
+               && *centroidDelta < 30.0 && expectedDelta < 8.0;
+    };
+
+    // Zoom in at an off-centre anchor, exactly like Ctrl+wheel over the paper,
+    // draw, lift, and compare the live overlay with the committed tile result.
+    for (int i = 0; i < 4; ++i)
+        sendWheel(QPointF(canvas->width() * 0.68, canvas->height() * 0.42), 120);
+    QTest::qWait(220);
+    const qreal zoomIn = canvasItem->zoom();
+    qreal deltaIn = 0.0;
+    qreal expectedIn = 0.0;
+    const bool zoomInOk = runStroke(QStringLiteral("zoom-in"), &deltaIn, &expectedIn);
+
+    // Undo the first stroke, zoom below 100%, and repeat so both directions of
+    // the tile grid change are covered.
+    QTest::qWait(80);
+    board->undo();
+    QTest::qWait(100);
+    for (int i = 0; i < 5; ++i)
+        sendWheel(QPointF(canvas->width() * 0.68, canvas->height() * 0.42), -120);
+    QTest::qWait(220);
+    const qreal zoomOut = canvasItem->zoom();
+    qreal deltaOut = 0.0;
+    qreal expectedOut = 0.0;
+    const bool zoomOutOk = runStroke(QStringLiteral("zoom-out"), &deltaOut, &expectedOut);
+
+    const bool passed = zoomInOk && zoomOutOk && !qFuzzyCompare(beforeZoom, zoomIn)
+                        && zoomIn > 1.0 && zoomOut < 1.0;
+    if (passed) {
+        std::cout << "SPAN_ZOOM_PROBE_OK zoomIn=" << zoomIn << " zoomOut=" << zoomOut
+                  << " liveShiftInPx=" << deltaIn << " liveShiftOutPx=" << deltaOut
+                  << " expectedInPx=" << expectedIn << " expectedOutPx=" << expectedOut << '\n';
+    } else {
+        std::cerr << "SPAN_ZOOM_PROBE_FAILED zoomIn=" << zoomIn << " zoomOut=" << zoomOut
+                  << " liveShiftInPx=" << deltaIn << " liveShiftOutPx=" << deltaOut
+                  << " expectedInPx=" << expectedIn << " expectedOutPx=" << expectedOut
+                  << " zoomInOk=" << zoomInOk << " zoomOutOk=" << zoomOutOk
+                  << " strokes=" << board->strokeCount() << '\n';
+    }
+    application.exit(passed ? 0 : 3);
+}
+
+void benchmarkDrawing(QGuiApplication &application, QQuickWindow *window)
+{
+    auto *canvas = window->findChild<QQuickItem *>(QStringLiteral("canvasItem"));
+    auto *board = window->findChild<BoardController *>(QStringLiteral("boardController"));
+    auto *canvasItem = qobject_cast<CanvasItem *>(canvas);
+    if (!window || !canvas || !board || !canvasItem) {
+        std::cerr << "SPAN_BENCH_FAILED missing-objects\n";
+        application.exit(3);
+        return;
+    }
+
+    QPointingDevice penDevice(QStringLiteral("Benchmark pen"), 92001, QInputDevice::DeviceType::Stylus,
+                              QPointingDevice::PointerType::Pen,
+                              QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 1);
+    auto sendTablet = [window, &penDevice](QEvent::Type type, const QPointF &position, qreal pressure,
+                                           Qt::MouseButton button, Qt::MouseButtons buttons) {
+        const QPoint global = window->mapToGlobal(position.toPoint());
+        QTabletEvent event(type, &penDevice, position, QPointF(global), pressure, 0.0F, 0.0F, 0.0F, 0.0F,
+                           0.0F, Qt::NoModifier, button, buttons);
+        QCoreApplication::sendEvent(window, &event);
+    };
+    auto canvasScenePoint = [canvas](qreal localX, qreal localY) {
+        return canvas->mapToScene(QPointF(localX, localY));
+    };
+
+    // Keep the probe window active so a background application cannot inject a
+    // tablet cancel halfway through the long measurement stroke.
+    window->raise();
+    window->requestActivate();
+    QTest::qWait(100);
+    board->selectPreset(0);
+    const QByteArray contentCommitMs = makeBenchmarkContent(board);
+    QElapsedTimer contentSaveWait;
+    contentSaveWait.start();
+    while (board->saveStatus() != QStringLiteral("已保存") && contentSaveWait.elapsed() < 5000)
+        QTest::qWait(10);
+
+    // A long, fast active stroke over an already populated page. This is the path
+    // that must stay smooth while writing; it is independent of how many strokes
+    // the page already holds once the committed page cache is warm.
+    constexpr int LiveSampleCount = 520;
+    auto livePoint = [&](int index) {
+        const qreal x = 400.0 + index * 1.25 + 60.0 * std::sin(index * 0.06);
+        const qreal y = 260.0 + 190.0 * std::sin(index * 0.085) + 35.0 * std::sin(index * 0.31);
+        return canvasScenePoint(x, y);
+    };
+    canvasItem->resetRenderStats();
+    board->resetSaveStats();
+    const int cacheBuildsBeforeLive = canvasItem->renderCacheBuilds();
+    const qint64 cacheNsBeforeLive = canvasItem->cacheBuildNanoseconds();
+    QElapsedTimer inputTimer;
+    qint64 inputTotalNs = 0;
+    qint64 inputMaxNs = 0;
+    sendTablet(QEvent::TabletPress, livePoint(0), 0.55, Qt::LeftButton, Qt::LeftButton);
+    for (int i = 1; i < LiveSampleCount; ++i) {
+        inputTimer.restart();
+        sendTablet(QEvent::TabletMove, livePoint(i), 0.3 + 0.4 * (0.5 + 0.5 * std::sin(i * 0.07)),
+                   Qt::NoButton, Qt::LeftButton);
+        const qint64 elapsed = inputTimer.nsecsElapsed();
+        inputTotalNs += elapsed;
+        inputMaxNs = qMax(inputMaxNs, elapsed);
+        QTest::qWait(4);
+    }
+    sendTablet(QEvent::TabletRelease, livePoint(LiveSampleCount - 1), 0.0, Qt::LeftButton, Qt::NoButton);
+    QTest::qWait(40);
+    const qint64 liveFrames = canvasItem->paintFrames();
+    const qint64 livePaintTotal = canvasItem->paintTotalNanoseconds();
+    const qint64 livePaintMax = canvasItem->paintMaxNanoseconds();
+    const int liveCacheBuilds = canvasItem->renderCacheBuilds() - cacheBuildsBeforeLive;
+    const qint64 liveCacheNs = canvasItem->cacheBuildNanoseconds() - cacheNsBeforeLive;
+    QElapsedTimer liveSaveWait;
+    liveSaveWait.start();
+    while (board->saveStatus() != QStringLiteral("已保存") && liveSaveWait.elapsed() < 3000)
+        QTest::qWait(10);
+    const qint64 liveSaveCount = board->saveCount();
+    const qint64 liveSaveTotal = board->saveTotalNanoseconds();
+    const qint64 liveSaveMax = board->saveMaxNanoseconds();
+    QTest::qWait(120);
+    const qint64 settledSaveCount = board->saveCount();
+
+    // Pan the populated page for one continuous drag. A healthy cache does not
+    // rebuild the whole page for every pointer move.
+    canvasItem->resetRenderStats();
+    const int cacheBuildsBeforePan = canvasItem->renderCacheBuilds();
+    const QPointF panStart = canvasScenePoint(canvas->width() * 0.58, canvas->height() * 0.55);
+    QTest::mousePress(window, Qt::MiddleButton, Qt::NoModifier, panStart.toPoint());
+    for (int i = 1; i <= 70; ++i) {
+        const QPointF point(panStart.x() + i * 2.2, panStart.y() + std::sin(i * 0.12) * 46.0);
+        QTest::mouseMove(window, point.toPoint(), 3);
+        QTest::qWait(3);
+    }
+    QTest::mouseRelease(window, Qt::MiddleButton, Qt::NoModifier,
+                        QPointF(panStart.x() + 154.0, panStart.y() + 20.0).toPoint());
+    QTest::qWait(60);
+    const qint64 panFrames = canvasItem->paintFrames();
+    const qint64 panPaintTotal = canvasItem->paintTotalNanoseconds();
+    const qint64 panPaintMax = canvasItem->paintMaxNanoseconds();
+    const int panCacheBuilds = canvasItem->renderCacheBuilds() - cacheBuildsBeforePan;
+    canvasItem->resetView();
+    QTest::qWait(60);
+
+    const qint64 liveSampleCount = board->strokeCount() > 0
+                                       ? board->document().strokeAt(board->document().strokeCount() - 1).samples.size()
+                                       : 0;
+    const bool healthy = liveFrames > 0 && liveSampleCount >= 400 && panFrames > 0
+                         && liveCacheBuilds <= 4 && panCacheBuilds <= 16
+                         && liveSaveCount >= 1 && settledSaveCount >= 1;
+    if (!healthy) {
+        std::cerr << "SPAN_BENCH_FAILED liveFrames=" << liveFrames << " liveSamples=" << liveSampleCount
+                  << " liveCacheBuilds=" << liveCacheBuilds << " panCacheBuilds=" << panCacheBuilds
+                  << " liveSaveCount=" << liveSaveCount << " settledSaveCount=" << settledSaveCount
+                  << " panFrames=" << panFrames << '\n';
+        application.exit(3);
+        return;
+    }
+    std::cout << "SPAN_BENCH_OK totalStrokes=" << board->strokeCount()
+              << " contentCommitMs=" << contentCommitMs.constData()
+              << " liveSamples=" << liveSampleCount << " liveFrames=" << liveFrames
+              << " livePaintAvgMs=" << (liveFrames > 0 ? livePaintTotal / 1.0e6 / liveFrames : 0.0)
+              << " livePaintMaxMs=" << livePaintMax / 1.0e6
+              << " liveCacheBuilds=" << liveCacheBuilds << " liveCacheMs=" << liveCacheNs / 1.0e6
+              << " liveInputAvgMs=" << (LiveSampleCount > 0 ? inputTotalNs / 1.0e6 / LiveSampleCount : 0.0)
+              << " liveInputMaxMs=" << inputMaxNs / 1.0e6
+              << " liveSaveCount=" << liveSaveCount
+              << " liveSaveAvgMs=" << (liveSaveCount > 0 ? liveSaveTotal / 1.0e6 / liveSaveCount : 0.0)
+              << " liveSaveMaxMs=" << liveSaveMax / 1.0e6
+              << " settledSaveCount=" << settledSaveCount
+              << " panFrames=" << panFrames
+              << " panPaintAvgMs=" << (panFrames > 0 ? panPaintTotal / 1.0e6 / panFrames : 0.0)
+              << " panPaintMaxMs=" << panPaintMax / 1.0e6
+              << " panCacheBuilds=" << panCacheBuilds << '\n';
+    application.exit(0);
 }
 
 bool saveScreenshot(QQuickWindow *window, const QString &path)
@@ -362,11 +722,16 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
     QTest::qWait(250);
     const bool renderCacheIncremental = canvasItem->renderCacheReady()
                                         && canvasItem->cachedStrokeAppends() >= 3;
+    QElapsedTimer saveWait;
+    saveWait.start();
+    while (board->saveStatus() != QStringLiteral("已保存") && saveWait.elapsed() < 3000)
+        QTest::qWait(20);
+    const bool autosaveSettled = board->saveStatus() == QStringLiteral("已保存");
 
     const bool screenshotSaved = saveScreenshot(window, screenshotPath);
     const bool passed = pagesWork && panned && sidebarWorks && rippleRemoved && nativePenWavesDisabled
                         && imagePasted && imageMoved && imageResized && imageFlipped
-                        && renderCacheIncremental
+                        && renderCacheIncremental && autosaveSettled
                         && fineCursor && penCursorRestored && wacomSwitch && wacomPressure
                         && black && red && marker && keyboardShortcutsWorked
                         && screenshotSaved && board->strokeCount() >= 4
@@ -377,6 +742,7 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
                   << " images=1 embedded=1 imageMove=1 imageResize=1 noAnchorJump=1 imageFlip=1 emptyHint=hidden"
                   << " keyboardUndo=1 keyboardRedo=1 wacomSwitch=1 penCursor=1 wacomPressure=1"
                   << " pan=1 sidebar=1 ripple=0 nativePenWaves=0 cursor=16 renderCache=incremental"
+                  << " autosave=settled"
                   << " builds=" << canvasItem->renderCacheBuilds()
                   << " appends=" << canvasItem->cachedStrokeAppends() << '\n';
     else
@@ -389,7 +755,9 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
                   << " penCursor=" << penCursorRestored
                   << " wacomPressure=" << wacomPressure << " imagePasted=" << imagePasted
                   << " imageMoved=" << imageMoved << " imageResized=" << imageResized
-                  << " imageFlipped=" << imageFlipped << " shortcuts=" << keyboardShortcutsWorked << '\n';
+                  << " imageFlipped=" << imageFlipped << " shortcuts=" << keyboardShortcutsWorked
+                  << " renderCache=" << renderCacheIncremental
+                  << " autosave=" << autosaveSettled << '\n';
     application.exit(passed ? 0 : 3);
 }
 }
@@ -424,7 +792,20 @@ int main(int argc, char *argv[])
 
     const QString exercisePath = exerciseArgument(application.arguments());
     const QString screenshotPath = screenshotArgument(application.arguments());
-    if (!exercisePath.isEmpty()) {
+    const bool benchmarkDrawingRequested = application.arguments().contains(QStringLiteral("--benchmark-drawing"));
+    const qsizetype zoomProbeIndex = application.arguments().indexOf(QStringLiteral("--probe-zoom-draw"));
+    if (zoomProbeIndex >= 0 && zoomProbeIndex + 1 < application.arguments().size()) {
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        const QString prefix = application.arguments().at(zoomProbeIndex + 1);
+        QTimer::singleShot(420, &application, [&application, window, prefix]() {
+            zoomDrawProbe(application, window, prefix);
+        });
+    } else if (benchmarkDrawingRequested) {
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QTimer::singleShot(420, &application, [&application, window]() {
+            benchmarkDrawing(application, window);
+        });
+    } else if (!exercisePath.isEmpty()) {
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
         QTimer::singleShot(420, &application, [&application, window, exercisePath]() {
             exerciseDemo(application, window, exercisePath);

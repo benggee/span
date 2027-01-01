@@ -22,6 +22,7 @@ public:
     ProjectStore &operator=(const ProjectStore &) = delete;
 
     bool isOpen() const { return m_open; }
+    const QString &databasePath() const { return m_databasePath; }
     const QString &lastError() const { return m_lastError; }
 
     bool save(const Document &document);

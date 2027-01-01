@@ -47,6 +47,7 @@ bool ProjectStore::initialize()
     QSqlQuery query(database);
     if (!query.exec(QStringLiteral("PRAGMA journal_mode=WAL"))
         || !query.exec(QStringLiteral("PRAGMA synchronous=FULL"))
+        || !query.exec(QStringLiteral("PRAGMA busy_timeout=5000"))
         || !query.exec(QStringLiteral(
             "CREATE TABLE IF NOT EXISTS documents ("
             "id TEXT PRIMARY KEY NOT NULL, "

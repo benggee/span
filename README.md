@@ -11,7 +11,8 @@ span 是一款面向 Windows 与 macOS 的手写白板。它把纸面铺满窗�
 - 可收起的白板页侧栏，支持新建、切换、改名和删除；每页独立保存笔迹、图片与撤销历史。
 - `Ctrl+V` 粘贴剪贴板图片，也支持本地图片地址；图片可独立移动、等比缩放、水平或垂直翻转、删除和撤销。
 - 图片位于笔迹下方，可以直接在图片上使用全部画笔；每张图片的 PNG 字节嵌入所属页面，原文件丢失不影响白板。
-- 自动保存到本地 SQLite，旧版 `NoteBoard` 数据首次启动时迁移到 `span`。
+- 编辑停顿后合并写入，JSON、压缩与 SQLite 在后台线程完成，保存不阻塞书写；正常退出、切页和删页前同步落盘。
+- 已提交内容按视口方块缓存和复用，正在写的细笔按 Catmull-Rom 分段增量绘制；旧版 `NoteBoard` 数据首次启动时迁移到 `span`。
 
 ## 构建
 
@@ -28,6 +29,14 @@ $env:QT_TOOLS_DIR = 'D:\Qt\Tools'
 ```
 
 `QT_ROOT_DIR` 可指向其他 Qt 6 套件；`build.ps1` 当前使用 Qt 套件配套的 MinGW 与 Ninja。通用 CMake 构建也可直接使用，Windows 链接后会自动运行 `windeployqt` 把运行库部署到 `span.exe` 旁。
+
+绘制基准（会创建临时数据并打印实时绘制、平移与后台保存耗时）：
+
+```powershell
+.\build\debug\span.exe --benchmark-drawing --ephemeral-data
+```
+
+`./tools/verify.ps1` 除了核心、启动、界面和缩放落点检查，也会运行这项固定基准并检查缓存复用结构。
 
 macOS 上构建 `.app` 与 DMG：
 

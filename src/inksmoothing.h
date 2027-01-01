@@ -30,3 +30,9 @@ private:
 // Produces a dense, pressure-aware Catmull-Rom sampling of committed input.
 // Spacing is measured on screen so the curve has similar smoothness at any zoom.
 QVector<InkSample> smoothInkSamples(const QVector<InkSample> &input, qreal pixelsPerWorldUnit);
+
+// Produces the dense samples for one Catmull-Rom segment (input[segment] to
+// input[segment + 1]) and includes its starting sample. The final input sample
+// is always included, so callers can render segments incrementally without
+// re-sampling the complete stroke.
+QVector<InkSample> smoothInkSegment(const QVector<InkSample> &input, int segment, qreal pixelsPerWorldUnit);

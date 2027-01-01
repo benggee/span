@@ -7,6 +7,10 @@
 #include <QVariantList>
 #include <vector>
 
+class AutoSaveWorker;
+class QThread;
+class QTimer;
+
 class BoardController : public QObject
 {
     Q_OBJECT
@@ -29,6 +33,7 @@ class BoardController : public QObject
 
 public:
     explicit BoardController(const QString &databasePath = {}, QObject *parent = nullptr);
+    ~BoardController() override;
 
     int activePreset() const { return m_activePreset; }
     bool eraser() const { return m_eraser; }
@@ -46,6 +51,10 @@ public:
     QString selectedImageId() const { return m_selectedImageId; }
     bool hasSelectedImage() const { return !m_selectedImageId.isEmpty(); }
     int imageCount() const { return m_document.imageCount(); }
+    qint64 saveCount() const { return m_saveCount; }
+    qint64 saveTotalNanoseconds() const { return m_saveTotalNs; }
+    qint64 saveMaxNanoseconds() const { return m_saveMaxNs; }
+    void resetSaveStats() { m_saveCount = 0; m_saveTotalNs = 0; m_saveMaxNs = 0; }
 
     const Document &document() const { return m_document; }
     StrokeBrush currentBrush() const;
@@ -83,6 +92,7 @@ signals:
     void imagesChanged();
     void selectionChanged();
     void strokeCommitted(const Stroke &stroke);
+    void strokePresenceChanged(const Stroke &stroke);
 
 private:
     struct Edit
@@ -104,6 +114,13 @@ private:
     void refreshPages();
     void clearHistory();
     bool assignDocument(Document document);
+    void startAutoSave();
+    void stopAutoSave();
+    void scheduleAutoSave();
+    void submitAutoSave();
+    void handleSaveResult(quint64 serial, const QString &pageId, bool ok, const QString &error, qint64 elapsedNs);
+    bool flushDocumentSynchronously();
+    void recordSaveTiming(qint64 elapsedNs);
 
     ProjectStore m_store;
     Document m_document;
@@ -116,4 +133,16 @@ private:
     QVariantList m_pages;
     std::vector<Edit> m_undo;
     std::vector<Edit> m_redo;
+    qint64 m_saveCount = 0;
+    qint64 m_saveTotalNs = 0;
+    qint64 m_saveMaxNs = 0;
+    QTimer *m_autoSaveTimer = nullptr;
+    QThread *m_saveThread = nullptr;
+    AutoSaveWorker *m_saveWorker = nullptr;
+    bool m_saveInFlight = false;
+    qint64 m_changeSerial = 0;
+    qint64 m_persistedSerial = 0;
+    qint64 m_inFlightSerial = 0;
+    QString m_inFlightPageId;
+    int m_autoSaveDelayMs = 0;
 };

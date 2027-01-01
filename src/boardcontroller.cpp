@@ -1,14 +1,23 @@
 #include "boardcontroller.h"
+#include "autosaveworker.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QMetaObject>
 #include <QStandardPaths>
+#include <QThread>
+#include <QTimer>
 #include <QUuid>
 #include <cmath>
 
 namespace {
+// Coalesce rapid edits (a stroke, an eraser sweep, repeated nudges) into one
+// background write. Normal exit and page changes still flush synchronously.
+constexpr int AutoSaveCoalesceMs = 200;
+
 qreal pointSegmentDistance(const QPointF &p, const QPointF &a, const QPointF &b)
 {
     const QPointF ab = b - a;
@@ -78,11 +87,18 @@ BoardController::BoardController(const QString &databasePath, QObject *parent)
     , m_store(databasePath.isEmpty() ? defaultDatabasePath() : databasePath)
     , m_document()
 {
+    m_autoSaveTimer = new QTimer(this);
+    m_autoSaveTimer->setSingleShot(true);
+    m_autoSaveTimer->setInterval(AutoSaveCoalesceMs);
+    m_autoSaveDelayMs = AutoSaveCoalesceMs;
+    connect(m_autoSaveTimer, &QTimer::timeout, this, &BoardController::submitAutoSave);
+
     if (!m_store.isOpen()) {
         m_saveStatus = QStringLiteral("保存不可用");
         m_saveFailed = true;
         return;
     }
+    startAutoSave();
 
     const QVector<DocumentSummary> existing = m_store.listDocuments();
     if (existing.isEmpty()) {
@@ -100,6 +116,165 @@ BoardController::BoardController(const QString &databasePath, QObject *parent)
         m_saveFailed = true;
     }
     refreshPages();
+}
+
+BoardController::~BoardController()
+{
+    stopAutoSave();
+}
+
+void BoardController::startAutoSave()
+{
+    if (m_saveThread || m_store.databasePath() == QStringLiteral(":memory:"))
+        return;
+    m_saveThread = new QThread(this);
+    m_saveWorker = new AutoSaveWorker(m_store.databasePath());
+    m_saveWorker->moveToThread(m_saveThread);
+    connect(m_saveThread, &QThread::finished, m_saveWorker, &QObject::deleteLater);
+    connect(m_saveWorker, &AutoSaveWorker::saved, this, &BoardController::handleSaveResult,
+            Qt::QueuedConnection);
+    m_saveThread->start();
+}
+
+void BoardController::stopAutoSave()
+{
+    if (m_autoSaveTimer)
+        m_autoSaveTimer->stop();
+    if (!m_saveThread)
+        return;
+    if (m_store.isOpen())
+        flushDocumentSynchronously();
+    m_saveThread->quit();
+    m_saveThread->wait();
+    // The worker deletes itself on QThread::finished. The thread itself is a
+    // child of this controller and is destroyed with it.
+    m_saveThread = nullptr;
+    m_saveWorker = nullptr;
+}
+
+void BoardController::scheduleAutoSave()
+{
+    if (!m_store.isOpen() || !m_autoSaveTimer)
+        return;
+    ++m_changeSerial;
+    // A prior failure stays visible until a write actually succeeds; starting
+    // another edit must not make the page look safely saved.
+    if (!m_saveFailed && m_saveStatus != QStringLiteral("保存中")) {
+        m_saveStatus = QStringLiteral("保存中");
+        emit saveStatusChanged();
+    }
+    m_autoSaveDelayMs = AutoSaveCoalesceMs;
+    m_autoSaveTimer->start();
+}
+
+void BoardController::submitAutoSave()
+{
+    if (!m_store.isOpen() || m_changeSerial <= m_persistedSerial)
+        return;
+    if (!m_saveWorker) {
+        // In-memory stores and other fallbacks live on the UI thread.
+        saveNow();
+        return;
+    }
+    if (m_saveInFlight)
+        return;
+
+    m_saveInFlight = true;
+    m_inFlightSerial = m_changeSerial;
+    m_inFlightPageId = m_document.id();
+    const quint64 serial = static_cast<quint64>(m_inFlightSerial);
+    const QString pageId = m_inFlightPageId;
+    Document snapshot = m_document;
+    AutoSaveWorker *worker = m_saveWorker;
+    const bool queued = QMetaObject::invokeMethod(
+        worker,
+        [worker, serial, pageId, snapshot = std::move(snapshot)]() mutable {
+            worker->saveAsync(serial, pageId, std::move(snapshot));
+        },
+        Qt::QueuedConnection);
+    if (!queued) {
+        m_saveInFlight = false;
+        m_saveFailed = true;
+        m_saveStatus = QStringLiteral("保存失败");
+        emit saveStatusChanged();
+    }
+}
+
+void BoardController::handleSaveResult(quint64 serial, const QString &pageId, bool ok,
+                                       const QString &error, qint64 elapsedNs)
+{
+    Q_UNUSED(error);
+    recordSaveTiming(elapsedNs);
+    if (serial == static_cast<quint64>(m_inFlightSerial) && pageId == m_inFlightPageId) {
+        m_saveInFlight = false;
+        m_inFlightSerial = 0;
+        m_inFlightPageId.clear();
+    }
+
+    const bool currentPage = pageId == m_document.id();
+    if (currentPage && serial >= static_cast<quint64>(m_persistedSerial)) {
+        if (ok) {
+            m_persistedSerial = qMax(m_persistedSerial, static_cast<qint64>(serial));
+            if (static_cast<qint64>(serial) == m_changeSerial) {
+                m_saveFailed = false;
+                m_saveStatus = QStringLiteral("已保存");
+                emit saveStatusChanged();
+            }
+        } else if (static_cast<qint64>(serial) > m_persistedSerial) {
+            m_saveFailed = true;
+            m_saveStatus = QStringLiteral("保存失败");
+            emit saveStatusChanged();
+        }
+    }
+
+    if (ok)
+        m_autoSaveDelayMs = AutoSaveCoalesceMs;
+    else
+        m_autoSaveDelayMs = qMin(5000, qMax(AutoSaveCoalesceMs, m_autoSaveDelayMs * 2));
+    if (m_changeSerial > m_persistedSerial && m_autoSaveTimer && !m_autoSaveTimer->isActive())
+        m_autoSaveTimer->start(m_autoSaveDelayMs);
+}
+
+bool BoardController::flushDocumentSynchronously()
+{
+    if (!m_store.isOpen())
+        return false;
+    if (m_autoSaveTimer)
+        m_autoSaveTimer->stop();
+
+    QElapsedTimer timer;
+    timer.start();
+    bool ok = false;
+    QString error;
+    if (m_saveWorker) {
+        Document snapshot = m_document;
+        AutoSaveWorker *worker = m_saveWorker;
+        const bool invoked = QMetaObject::invokeMethod(
+            worker,
+            [worker, &snapshot, &ok, &error]() { ok = worker->saveDocument(snapshot, &error); },
+            Qt::BlockingQueuedConnection);
+        if (!invoked)
+            ok = false;
+    } else {
+        ok = m_store.save(m_document);
+        if (!ok)
+            error = m_store.lastError();
+    }
+    recordSaveTiming(timer.nsecsElapsed());
+
+    m_saveInFlight = false;
+    m_inFlightSerial = 0;
+    m_inFlightPageId.clear();
+    if (ok)
+        m_persistedSerial = m_changeSerial;
+    return ok;
+}
+
+void BoardController::recordSaveTiming(qint64 elapsedNs)
+{
+    ++m_saveCount;
+    m_saveTotalNs += elapsedNs;
+    m_saveMaxNs = qMax(m_saveMaxNs, elapsedNs);
 }
 
 void BoardController::refreshPages()
@@ -129,6 +304,12 @@ void BoardController::clearHistory()
 bool BoardController::assignDocument(Document document)
 {
     m_document = std::move(document);
+    if (m_autoSaveTimer)
+        m_autoSaveTimer->stop();
+    m_persistedSerial = m_changeSerial;
+    m_saveInFlight = false;
+    m_inFlightSerial = 0;
+    m_inFlightPageId.clear();
     clearHistory();
     if (!m_selectedImageId.isEmpty()) {
         m_selectedImageId.clear();
@@ -185,6 +366,10 @@ bool BoardController::deletePage(const QString &documentId)
     }
     if (deletedIndex < 0)
         return false;
+
+    // Drain any coalesced write before changing the database, so a delayed
+    // autosave cannot recreate a page that is about to be deleted.
+    saveNow();
 
     QString nextId;
     if (documentId == m_document.id()) {
@@ -348,8 +533,11 @@ bool BoardController::eraseAt(const QPointF &worldPosition, qreal radius)
             edit.kind = Edit::Kind::RemoveStroke;
             edit.stroke = *removed;
             edit.index = i;
-            m_undo.push_back(std::move(edit));
+            m_undo.push_back(edit);
             m_redo.clear();
+            // Let the canvas invalidate only the tiles this stroke touched
+            // instead of rebuilding the entire visible page for each eraser move.
+            emit strokePresenceChanged(edit.stroke);
             notifyDocumentChanged(false);
             return true;
         }
@@ -525,6 +713,8 @@ void BoardController::undo()
     const bool imageEdit = edit.kind == Edit::Kind::AddImage || edit.kind == Edit::Kind::RemoveImage
                            || edit.kind == Edit::Kind::UpdateImage;
     applyUndo(edit);
+    if (!imageEdit)
+        emit strokePresenceChanged(edit.stroke);
     notifyDocumentChanged(imageEdit);
 }
 
@@ -537,6 +727,8 @@ void BoardController::redo()
     const bool imageEdit = edit.kind == Edit::Kind::AddImage || edit.kind == Edit::Kind::RemoveImage
                            || edit.kind == Edit::Kind::UpdateImage;
     applyRedo(edit);
+    if (!imageEdit)
+        emit strokePresenceChanged(edit.stroke);
     notifyDocumentChanged(imageEdit);
 }
 
@@ -558,7 +750,7 @@ bool BoardController::saveNow()
         emit saveStatusChanged();
         return false;
     }
-    const bool saved = m_store.save(m_document);
+    const bool saved = flushDocumentSynchronously();
     m_saveFailed = !saved;
     m_saveStatus = saved ? QStringLiteral("已保存") : QStringLiteral("保存失败");
     emit saveStatusChanged();
@@ -571,5 +763,5 @@ void BoardController::notifyDocumentChanged(bool imagesWereChanged)
     if (imagesWereChanged)
         emit imagesChanged();
     emit undoStateChanged();
-    saveNow();
+    scheduleAutoSave();
 }

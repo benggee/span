@@ -18,6 +18,8 @@ add_library(span_core STATIC
     src/projectstore.cpp
     src/boardcontroller.h
     src/boardcontroller.cpp
+    src/autosaveworker.h
+    src/autosaveworker.cpp
     src/inksmoothing.h
     src/inksmoothing.cpp
 )
@@ -127,6 +129,20 @@ if(BUILD_TESTING)
     set_tests_properties(span_ui_probe PROPERTIES
         TIMEOUT 25
         PASS_REGULAR_EXPRESSION "SPAN_UI_PROBE_OK"
+    )
+    add_test(NAME span_zoom_draw_probe
+        COMMAND span --probe-zoom-draw ${CMAKE_BINARY_DIR}/span-zoom-probe --ephemeral-data
+    )
+    set_tests_properties(span_zoom_draw_probe PROPERTIES
+        TIMEOUT 20
+        PASS_REGULAR_EXPRESSION "SPAN_ZOOM_PROBE_OK"
+    )
+    add_test(NAME span_drawing_benchmark
+        COMMAND span --benchmark-drawing --ephemeral-data
+    )
+    set_tests_properties(span_drawing_benchmark PROPERTIES
+        TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "SPAN_BENCH_OK"
     )
 endif()
 

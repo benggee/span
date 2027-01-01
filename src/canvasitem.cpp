@@ -22,8 +22,30 @@
 #include <QUuid>
 #include <QUrl>
 #include <QtMath>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
+
+namespace {
+constexpr int TilePhysicalSize = 512;
+
+quint64 tileKey(qint32 kx, qint32 ky)
+{
+    return (static_cast<quint64>(static_cast<quint32>(kx)) << 32)
+           | static_cast<quint64>(static_cast<quint32>(ky));
+}
+
+qint32 tileKeyX(quint64 key)
+{
+    return static_cast<qint32>(key >> 32);
+}
+
+qint32 tileKeyY(quint64 key)
+{
+    return static_cast<qint32>(key & 0xFFFFFFFFULL);
+}
+}
 
 CanvasItem::CanvasItem(QQuickItem *parent)
     : QQuickPaintedItem(parent)
@@ -42,7 +64,16 @@ CanvasItem::CanvasItem(QQuickItem *parent)
             PenFeedback::suppressForWindow(window);
         }
     });
-    connect(this, &CanvasItem::viewChanged, this, [this]() { invalidateRenderCache(); });
+    connect(this, &CanvasItem::viewChanged, this, [this]() {
+        // Panning keeps every page tile: tiles are aligned to world space, not to
+        // the viewport. Zooming changes the tile grid and is detected in paint.
+        if (m_drawing && !m_activeStroke.brush.highlighter && !m_activeLayer.isNull()) {
+            m_activeLayer.fill(Qt::transparent);
+            m_activeLayerZoom = m_zoom;
+            m_activeBakedSegments = 0;
+            bakeActiveSegments();
+        }
+    });
     updateCursor();
 }
 
@@ -58,16 +89,21 @@ void CanvasItem::setController(BoardController *controller)
             m_cacheAppendPending = true;
             appendCommittedStrokeToCache(stroke);
         });
+        connect(m_controller, &BoardController::strokePresenceChanged, this, [this](const Stroke &stroke) {
+            m_cacheAppendPending = true;
+            invalidateTilesUnderWorldRect(strokeWorldBounds(stroke));
+            update();
+        });
         connect(m_controller, &BoardController::strokesChanged, this, [this]() {
             if (m_cacheAppendPending)
                 m_cacheAppendPending = false;
             else
-                invalidateRenderCache();
+                clearPageTiles();
             update();
         });
         connect(m_controller, &BoardController::eraserChanged, this, &CanvasItem::updateCursor);
         connect(m_controller, &BoardController::imagesChanged, this, [this]() {
-            invalidateRenderCache();
+            clearPageTiles();
             update();
             notifySelectionOverlay();
         });
@@ -82,14 +118,20 @@ void CanvasItem::setController(BoardController *controller)
         });
         connect(m_controller, &BoardController::currentPageChanged, this, [this]() {
             m_imageCache.clear();
+            m_strokeBoundsCache.clear();
             m_imageDragMode = ImageDragMode::None;
-            invalidateRenderCache();
+            m_activeLayer = QImage();
+            m_activeBakedSegments = 0;
+            clearPageTiles();
             update();
             notifySelectionOverlay();
         });
     }
     m_cacheAppendPending = false;
-    invalidateRenderCache();
+    m_strokeBoundsCache.clear();
+    m_activeLayer = QImage();
+    m_activeBakedSegments = 0;
+    clearPageTiles();
     updateCursor();
     emit controllerChanged();
     update();
@@ -166,13 +208,16 @@ void CanvasItem::notifySelectionOverlay()
     emit selectionOverlayChanged();
 }
 
-void CanvasItem::drawEmbeddedImage(QPainter *painter, const ImageObject &image)
+void CanvasItem::drawEmbeddedImageMapped(QPainter *painter, const ImageObject &image,
+                                        const QPointF &worldToPainter, qreal scale)
 {
     const QImage decoded = decodedImage(image);
     if (decoded.isNull())
         return;
-    const QRectF target = imageScreenRect(image);
-    const QPointF center = target.center();
+    const QPointF center = image.center * scale + worldToPainter;
+    const QSizeF displaySize = image.size * scale;
+    const QRectF target(center.x() - displaySize.width() * 0.5, center.y() - displaySize.height() * 0.5,
+                        displaySize.width(), displaySize.height());
     painter->save();
     painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
     painter->translate(center);
@@ -180,6 +225,11 @@ void CanvasItem::drawEmbeddedImage(QPainter *painter, const ImageObject &image)
     painter->translate(-center);
     painter->drawImage(target, decoded);
     painter->restore();
+}
+
+void CanvasItem::drawEmbeddedImage(QPainter *painter, const ImageObject &image)
+{
+    drawEmbeddedImageMapped(painter, image, viewportWorldOrigin(), m_zoom);
 }
 
 void CanvasItem::drawImageSelection(QPainter *painter) const
@@ -245,7 +295,7 @@ void CanvasItem::beginImageInteraction(const QPointF &position)
                 m_dragHandle = handle;
                 m_imageDragMode = ImageDragMode::Resize;
                 m_imageDragStartWorld = screenToWorld(position);
-                invalidateRenderCache();
+                clearPageTiles();
                 update();
                 return;
             }
@@ -266,7 +316,7 @@ void CanvasItem::beginImageInteraction(const QPointF &position)
     m_dragPreview = *image;
     m_imageDragMode = ImageDragMode::Move;
     m_imageDragStartWorld = screenToWorld(position);
-    invalidateRenderCache();
+    clearPageTiles();
     update();
 }
 
@@ -313,7 +363,7 @@ void CanvasItem::finishImageInteraction()
     m_dragHandle = -1;
     if (m_controller && (preview.center != original.center || preview.size != original.size))
         m_controller->updateImageTransform(id, preview.center, preview.size);
-    invalidateRenderCache();
+    clearPageTiles();
     notifySelectionOverlay();
     update();
 }
@@ -375,7 +425,18 @@ qreal CanvasItem::widthFor(const StrokeBrush &brush, float pressure) const
     return qMax(0.9, brush.width * amount * m_zoom);
 }
 
+QPointF CanvasItem::viewportWorldOrigin() const
+{
+    return QPointF(width() * 0.5 - m_center.x() * m_zoom, height() * 0.5 - m_center.y() * m_zoom);
+}
+
 void CanvasItem::drawStroke(QPainter *painter, const Stroke &stroke, bool preview) const
+{
+    drawStrokeMapped(painter, stroke, preview, viewportWorldOrigin(), m_zoom);
+}
+
+void CanvasItem::drawStrokeMapped(QPainter *painter, const Stroke &stroke, bool preview,
+                                  const QPointF &worldToPainter, qreal scale) const
 {
     if (stroke.samples.isEmpty())
         return;
@@ -390,8 +451,8 @@ void CanvasItem::drawStroke(QPainter *painter, const Stroke &stroke, bool previe
     // Render from a dense Catmull-Rom curve instead of connecting raw samples.
     // This removes direction changes at input events while keeping pressure continuous.
     const QVector<InkSample> samples = smoothInkSamples(stroke.samples, m_zoom);
-    auto sampleScreenPosition = [this, &stroke](const InkSample &sample) {
-        return worldToScreen(stroke.origin + sample.offset);
+    auto mapped = [&stroke, &worldToPainter, scale](const InkSample &sample) {
+        return (stroke.origin + sample.offset) * scale + worldToPainter;
     };
 
     if (samples.size() == 1) {
@@ -405,7 +466,7 @@ void CanvasItem::drawStroke(QPainter *painter, const Stroke &stroke, bool previe
         const qreal diameter = widthFor(stroke.brush, sample.pressure);
         painter->setPen(Qt::NoPen);
         painter->setBrush(stroke.brush.color);
-        painter->drawEllipse(sampleScreenPosition(sample), diameter * 0.5, diameter * 0.5);
+        painter->drawEllipse(mapped(sample), diameter * 0.5, diameter * 0.5);
         painter->restore();
         return;
     }
@@ -413,9 +474,9 @@ void CanvasItem::drawStroke(QPainter *painter, const Stroke &stroke, bool previe
     // A highlighter is one translucent shape. Drawing it segment by segment would
     // compound alpha at every joint and leave visible dark beads along a smooth stroke.
     if (stroke.brush.highlighter) {
-        QPainterPath path(sampleScreenPosition(samples.constFirst()));
+        QPainterPath path(mapped(samples.constFirst()));
         for (int i = 1; i < samples.size(); ++i)
-            path.lineTo(sampleScreenPosition(samples.at(i)));
+            path.lineTo(mapped(samples.at(i)));
         pen.setWidthF(widthFor(stroke.brush, 1.0F));
         painter->setPen(pen);
         painter->setBrush(Qt::NoBrush);
@@ -424,80 +485,303 @@ void CanvasItem::drawStroke(QPainter *painter, const Stroke &stroke, bool previe
         return;
     }
 
-    for (int i = 1; i < samples.size(); ++i) {
-        const InkSample &previous = samples.at(i - 1);
-        const InkSample &current = samples.at(i);
+    painter->restore();
+    drawDenseFineStroke(painter, stroke, samples, worldToPainter, scale);
+}
+
+void CanvasItem::drawDenseFineStroke(QPainter *painter, const Stroke &stroke, const QVector<InkSample> &dense,
+                                     const QPointF &worldToPainter, qreal scale) const
+{
+    if (dense.size() < 2)
+        return;
+    painter->save();
+    painter->setOpacity(stroke.brush.opacity);
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    QPen pen(stroke.brush.color);
+    pen.setCapStyle(Qt::RoundCap);
+    pen.setJoinStyle(Qt::RoundJoin);
+    auto mapped = [&stroke, &worldToPainter, scale](const InkSample &sample) {
+        return (stroke.origin + sample.offset) * scale + worldToPainter;
+    };
+    for (int i = 1; i < dense.size(); ++i) {
+        const InkSample &previous = dense.at(i - 1);
+        const InkSample &current = dense.at(i);
         pen.setWidthF(widthFor(stroke.brush, 0.5F * (previous.pressure + current.pressure)));
         painter->setPen(pen);
-        painter->drawLine(sampleScreenPosition(previous), sampleScreenPosition(current));
+        painter->drawLine(mapped(previous), mapped(current));
     }
     painter->restore();
 }
 
-void CanvasItem::invalidateRenderCache()
+void CanvasItem::drawLiveSegment(QPainter *painter, int segmentIndex) const
 {
-    m_renderCacheDirty = true;
+    if (segmentIndex < 0 || segmentIndex + 1 >= m_activeStroke.samples.size())
+        return;
+    const QVector<InkSample> dense = smoothInkSegment(m_activeStroke.samples, segmentIndex, m_zoom);
+    drawDenseFineStroke(painter, m_activeStroke, dense, viewportWorldOrigin(), m_zoom);
 }
 
-void CanvasItem::drawDocumentToCache(QPainter &painter)
+void CanvasItem::resetRenderStats()
 {
+    m_paintCount.store(0, std::memory_order_relaxed);
+    m_paintTotalNs.store(0, std::memory_order_relaxed);
+    m_paintMaxNs.store(0, std::memory_order_relaxed);
+    m_cacheBuildNs.store(0, std::memory_order_relaxed);
+}
+
+void CanvasItem::clearPageTiles()
+{
+    m_tiles.clear();
+}
+
+QRectF CanvasItem::strokeWorldBounds(const Stroke &stroke) const
+{
+    if (stroke.samples.isEmpty())
+        return {};
+    const auto cached = m_strokeBoundsCache.constFind(stroke.id);
+    if (cached != m_strokeBoundsCache.constEnd())
+        return *cached;
+
+    qreal left = std::numeric_limits<qreal>::max();
+    qreal top = std::numeric_limits<qreal>::max();
+    qreal right = std::numeric_limits<qreal>::lowest();
+    qreal bottom = std::numeric_limits<qreal>::lowest();
+    for (const InkSample &sample : stroke.samples) {
+        const QPointF point = stroke.origin + sample.offset;
+        left = qMin(left, point.x());
+        top = qMin(top, point.y());
+        right = qMax(right, point.x());
+        bottom = qMax(bottom, point.y());
+    }
+    // Wide enough for the largest pressure width and the minimum visible dot even
+    // when the zoom is near its lower bound.
+    const qreal margin = stroke.brush.width * 0.5 + 8.0;
+    const QRectF bounds(left - margin, top - margin, right - left + 2.0 * margin,
+                        bottom - top + 2.0 * margin);
+    if (!stroke.id.isEmpty())
+        m_strokeBoundsCache.insert(stroke.id, bounds);
+    return bounds;
+}
+
+QRectF CanvasItem::tileWorldRect(qint32 kx, qint32 ky) const
+{
+    const qreal dpr = m_tileDpr > 0.0 ? m_tileDpr : 1.0;
+    const qreal tileWorld = TilePhysicalSize / (m_zoom * dpr);
+    return QRectF(kx * tileWorld, ky * tileWorld, tileWorld, tileWorld);
+}
+
+QPointF CanvasItem::tilePainterOrigin(qint32 kx, qint32 ky) const
+{
+    const qreal dpr = m_tileDpr > 0.0 ? m_tileDpr : 1.0;
+    // Tile bitmaps are world-anchored. Their local coordinates therefore do not
+    // contain any view translation; panning only moves the tile on screen.
+    return QPointF(-kx * TilePhysicalSize / dpr, -ky * TilePhysicalSize / dpr);
+}
+
+QPointF CanvasItem::tileScreenShift() const
+{
+    const qreal dpr = m_tileDpr > 0.0 ? m_tileDpr : 1.0;
+    const qreal scale = m_zoom * dpr;
+    // Physical-pixel position of world origin under the current view. The
+    // viewport centre is width*dpr/2; it must not be multiplied by zoom.
+    return QPointF(std::round(width() * dpr * 0.5 - m_center.x() * scale),
+                   std::round(height() * dpr * 0.5 - m_center.y() * scale));
+}
+
+bool CanvasItem::renderCacheReady() const
+{
+    if (!m_controller || m_tiles.isEmpty() || width() <= 0 || height() <= 0)
+        return false;
+    const qreal dpr = m_window ? m_window->effectiveDevicePixelRatio() : 1.0;
+    if (!qFuzzyCompare(m_tileZoom, m_zoom) || !qFuzzyCompare(m_tileDpr, dpr))
+        return false;
+    const QPointF shift = tileScreenShift();
+    const int minKx = qFloor((0.0 - shift.x()) / TilePhysicalSize);
+    const int maxKx = qCeil((width() * dpr - shift.x()) / TilePhysicalSize) - 1;
+    const int minKy = qFloor((0.0 - shift.y()) / TilePhysicalSize);
+    const int maxKy = qCeil((height() * dpr - shift.y()) / TilePhysicalSize) - 1;
+    for (int ky = minKy; ky <= maxKy; ++ky) {
+        for (int kx = minKx; kx <= maxKx; ++kx) {
+            if (!m_tiles.contains(tileKey(kx, ky)))
+                return false;
+        }
+    }
+    return true;
+}
+
+void CanvasItem::invalidateTilesUnderWorldRect(const QRectF &worldRect)
+{
+    if (worldRect.isEmpty())
+        return;
+    const qreal dpr = m_window ? m_window->effectiveDevicePixelRatio() : 1.0;
+    if (!qFuzzyCompare(m_tileZoom, m_zoom) || !qFuzzyCompare(m_tileDpr, dpr)) {
+        clearPageTiles();
+        return;
+    }
+    for (auto it = m_tiles.begin(); it != m_tiles.end();) {
+        if (tileWorldRect(tileKeyX(it.key()), tileKeyY(it.key())).intersects(worldRect))
+            it = m_tiles.erase(it);
+        else
+            ++it;
+    }
+}
+
+void CanvasItem::ensureRenderTiles()
+{
+    if (!m_controller || width() <= 0 || height() <= 0)
+        return;
+    const qreal dpr = m_window ? m_window->effectiveDevicePixelRatio() : 1.0;
+    if (!qFuzzyCompare(m_tileZoom, m_zoom) || !qFuzzyCompare(m_tileDpr, dpr)) {
+        m_tiles.clear();
+        m_tileZoom = m_zoom;
+        m_tileDpr = dpr;
+    }
+}
+
+void CanvasItem::drawDocumentToTile(QPainter &painter, qint32 kx, qint32 ky)
+{
+    const QRectF tileRect = tileWorldRect(kx, ky);
+    const QPointF origin = tilePainterOrigin(kx, ky);
+
     // Embedded images sit above the paper and below both highlighter and ink, so
     // every pen can annotate directly over a pasted picture.
     for (const ImageObject &image : m_controller->document().images()) {
         if (m_imageDragMode != ImageDragMode::None && image.id == m_dragImageId)
             continue;
-        drawEmbeddedImage(&painter, image);
+        const QRectF imageRect(image.center.x() - image.size.width() * 0.5,
+                               image.center.y() - image.size.height() * 0.5,
+                               image.size.width(), image.size.height());
+        if (!imageRect.intersects(tileRect))
+            continue;
+        drawEmbeddedImageMapped(&painter, image, origin, m_zoom);
     }
 
     const QVector<Stroke> &strokes = m_controller->document().strokes();
     for (const Stroke &stroke : strokes) {
-        if (stroke.brush.highlighter)
-            drawStroke(&painter, stroke, false);
+        if (!stroke.brush.highlighter)
+            continue;
+        if (!strokeWorldBounds(stroke).intersects(tileRect))
+            continue;
+        drawStrokeMapped(&painter, stroke, false, origin, m_zoom);
     }
     for (const Stroke &stroke : strokes) {
-        if (!stroke.brush.highlighter)
-            drawStroke(&painter, stroke, false);
+        if (stroke.brush.highlighter)
+            continue;
+        if (!strokeWorldBounds(stroke).intersects(tileRect))
+            continue;
+        drawStrokeMapped(&painter, stroke, false, origin, m_zoom);
     }
 }
 
-void CanvasItem::ensureRenderCache()
+void CanvasItem::drawTile(QPainter *painter, quint64 key, qint32 kx, qint32 ky)
 {
-    if (!m_controller || width() <= 0 || height() <= 0)
+    auto it = m_tiles.find(key);
+    if (it == m_tiles.end()) {
+        QElapsedTimer buildTimer;
+        buildTimer.start();
+        QImage image(TilePhysicalSize, TilePhysicalSize, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(m_tileDpr > 0.0 ? m_tileDpr : 1.0);
+        image.fill(Qt::transparent);
+        QPainter tilePainter(&image);
+        tilePainter.setRenderHint(QPainter::Antialiasing, true);
+        drawDocumentToTile(tilePainter, kx, ky);
+        tilePainter.end();
+        PageTile tile;
+        tile.image = std::move(image);
+        tile.lastUsed = ++m_tileClock;
+        it = m_tiles.insert(key, std::move(tile));
+        ++m_tileBuilds;
+        m_cacheBuildNs.fetch_add(buildTimer.nsecsElapsed(), std::memory_order_relaxed);
+    } else {
+        ++m_tileHits;
+        it->lastUsed = ++m_tileClock;
+    }
+
+    const qreal dpr = m_tileDpr > 0.0 ? m_tileDpr : 1.0;
+    const QPointF shift = tileScreenShift();
+    const QPointF destination((kx * TilePhysicalSize + shift.x()) / dpr,
+                              (ky * TilePhysicalSize + shift.y()) / dpr);
+    painter->drawImage(destination, it->image);
+}
+
+void CanvasItem::ensureActiveLayer()
+{
+    if (width() <= 0 || height() <= 0)
         return;
     const qreal dpr = m_window ? m_window->effectiveDevicePixelRatio() : 1.0;
     const QSize pixelSize(qMax(1, qCeil(width() * dpr)), qMax(1, qCeil(height() * dpr)));
-    if (!m_renderCacheDirty && m_renderCache.size() == pixelSize
-        && qFuzzyCompare(m_renderCacheDpr, dpr))
+    if (m_activeLayer.isNull() || m_activeLayer.size() != pixelSize
+        || !qFuzzyCompare(m_activeLayerDpr, dpr)) {
+        m_activeLayer = QImage(pixelSize, QImage::Format_ARGB32_Premultiplied);
+        m_activeLayer.setDevicePixelRatio(dpr);
+        m_activeLayer.fill(Qt::transparent);
+        m_activeLayerDpr = dpr;
+        m_activeLayerZoom = m_zoom;
+        m_activeBakedSegments = 0;
+        if (m_drawing && !m_activeStroke.brush.highlighter)
+            bakeActiveSegments();
         return;
+    }
+    if (!qFuzzyCompare(m_activeLayerZoom, m_zoom)) {
+        m_activeLayer.fill(Qt::transparent);
+        m_activeLayerZoom = m_zoom;
+        m_activeBakedSegments = 0;
+        if (m_drawing && !m_activeStroke.brush.highlighter)
+            bakeActiveSegments();
+    }
+}
 
-    QImage cache(pixelSize, QImage::Format_ARGB32_Premultiplied);
-    cache.setDevicePixelRatio(dpr);
-    cache.fill(Qt::transparent);
-    QPainter cachePainter(&cache);
-    cachePainter.setRenderHint(QPainter::Antialiasing, true);
-    drawDocumentToCache(cachePainter);
-    cachePainter.end();
+void CanvasItem::clearActiveLayer()
+{
+    if (!m_activeLayer.isNull())
+        m_activeLayer.fill(Qt::transparent);
+    m_activeBakedSegments = 0;
+}
 
-    m_renderCache = std::move(cache);
-    m_renderCacheDpr = dpr;
-    m_renderCacheDirty = false;
-    ++m_renderCacheBuilds;
+void CanvasItem::bakeActiveSegments()
+{
+    if (!m_drawing || m_activeStroke.brush.highlighter || m_activeStroke.samples.size() < 3
+        || m_activeLayer.isNull())
+        return;
+    // A Catmull-Rom segment becomes final once the sample after its endpoint is
+    // known. Everything except the last segment is therefore immutable and can
+    // be baked into the overlay once.
+    const int finalSegments = m_activeStroke.samples.size() - 2;
+    if (finalSegments <= m_activeBakedSegments)
+        return;
+    QPainter layerPainter(&m_activeLayer);
+    layerPainter.setRenderHint(QPainter::Antialiasing, true);
+    for (int segment = m_activeBakedSegments; segment < finalSegments; ++segment)
+        drawLiveSegment(&layerPainter, segment);
+    layerPainter.end();
+    m_activeBakedSegments = finalSegments;
 }
 
 void CanvasItem::appendCommittedStrokeToCache(const Stroke &stroke)
 {
+    const qreal dpr = m_window ? m_window->effectiveDevicePixelRatio() : 1.0;
+    if (m_tiles.isEmpty() || m_tileDpr <= 0.0 || !qFuzzyCompare(m_tileZoom, m_zoom)
+        || !qFuzzyCompare(m_tileDpr, dpr))
+        return;
+
+    const QRectF bounds = strokeWorldBounds(stroke);
     if (stroke.brush.highlighter) {
-        // A new highlighter may belong underneath existing ink, so rebuild layers.
-        invalidateRenderCache();
+        // A highlighter lives underneath every ink stroke, so cached tiles it
+        // touches must be rebuilt in layer order rather than appended to.
+        invalidateTilesUnderWorldRect(bounds);
         return;
     }
-    if (!renderCacheReady() || m_renderCacheDirty || m_renderCache.isNull())
-        return;
-    QPainter cachePainter(&m_renderCache);
-    cachePainter.setRenderHint(QPainter::Antialiasing, true);
-    drawStroke(&cachePainter, stroke, false);
-    cachePainter.end();
-    ++m_cachedStrokeAppends;
+    for (auto it = m_tiles.begin(); it != m_tiles.end(); ++it) {
+        const qint32 kx = tileKeyX(it.key());
+        const qint32 ky = tileKeyY(it.key());
+        if (!tileWorldRect(kx, ky).intersects(bounds))
+            continue;
+        QPainter tilePainter(&it->image);
+        tilePainter.setRenderHint(QPainter::Antialiasing, true);
+        drawStrokeMapped(&tilePainter, stroke, false, tilePainterOrigin(kx, ky), m_zoom);
+        tilePainter.end();
+        ++m_cachedStrokeAppends;
+    }
 }
 
 void CanvasItem::paint(QPainter *painter)
@@ -505,20 +789,80 @@ void CanvasItem::paint(QPainter *painter)
     if (!m_controller)
         return;
 
-    // The interactive path only blits one committed-page texture and renders the
-    // current stroke. Expensive Catmull sampling is never repeated for history.
-    ensureRenderCache();
-    if (!m_renderCache.isNull())
-        painter->drawImage(QPointF(0, 0), m_renderCache);
+    QElapsedTimer paintTimer;
+    paintTimer.start();
+
+    // Only tiles overlapping the viewport are built or blitted. Tiles are
+    // anchored in world space, so panning reuses them instead of re-rendering
+    // committed strokes.
+    ensureRenderTiles();
+    const qreal dpr = m_tileDpr > 0.0 ? m_tileDpr : 1.0;
+    const QPointF shift = tileScreenShift();
+    const int minKx = qFloor((0.0 - shift.x()) / TilePhysicalSize);
+    const int maxKx = qCeil((width() * dpr - shift.x()) / TilePhysicalSize) - 1;
+    const int minKy = qFloor((0.0 - shift.y()) / TilePhysicalSize);
+    const int maxKy = qCeil((height() * dpr - shift.y()) / TilePhysicalSize) - 1;
+    for (int ky = minKy; ky <= maxKy; ++ky) {
+        for (int kx = minKx; kx <= maxKx; ++kx)
+            drawTile(painter, tileKey(kx, ky), kx, ky);
+    }
+
+    // Keep recently visible neighbours for a short pan back, but bound memory
+    // to the current viewport plus a small ring.
+    const int visibleTiles = qMax(1, maxKx - minKx + 1) * qMax(1, maxKy - minKy + 1);
+    const int tileLimit = qMax(16, visibleTiles + 8);
+    if (m_tiles.size() > tileLimit) {
+        QVector<QPair<quint64, quint64>> evictable;
+        evictable.reserve(m_tiles.size());
+        for (auto it = m_tiles.constBegin(); it != m_tiles.constEnd(); ++it) {
+            const qint32 kx = tileKeyX(it.key());
+            const qint32 ky = tileKeyY(it.key());
+            if (kx < minKx || kx > maxKx || ky < minKy || ky > maxKy)
+                evictable.append({it.key(), it->lastUsed});
+        }
+        std::sort(evictable.begin(), evictable.end(),
+                  [](const QPair<quint64, quint64> &a, const QPair<quint64, quint64> &b) {
+                      return a.second < b.second;
+                  });
+        int removeCount = m_tiles.size() - tileLimit;
+        for (const auto &entry : evictable) {
+            if (removeCount <= 0)
+                break;
+            if (m_tiles.remove(entry.first) > 0) {
+                --removeCount;
+                ++m_tileEvictions;
+            }
+        }
+    }
 
     // During image transforms the cache omits the moving image; draw its preview above it.
     if (m_imageDragMode != ImageDragMode::None)
         drawEmbeddedImage(painter, m_dragPreview);
 
-    if (m_drawing)
-        drawStroke(painter, m_activeStroke, true);
+    if (m_drawing) {
+        if (m_activeStroke.brush.highlighter) {
+            // A translucent highlighter must be one path to avoid dark joints.
+            drawStroke(painter, m_activeStroke, true);
+        } else {
+            ensureActiveLayer();
+            // Finalized curve segments live in the overlay; only the current
+            // tail segment (at most 18 short lines) is re-sampled each frame.
+            if (!m_activeLayer.isNull() && m_activeBakedSegments > 0)
+                painter->drawImage(QPointF(0, 0), m_activeLayer);
+            if (m_activeStroke.samples.size() >= 2)
+                drawLiveSegment(painter, m_activeStroke.samples.size() - 2);
+        }
+    }
     if (m_controller->selectionTool() && m_controller->hasSelectedImage())
         drawImageSelection(painter);
+
+    const qint64 elapsed = paintTimer.nsecsElapsed();
+    m_paintCount.fetch_add(1, std::memory_order_relaxed);
+    m_paintTotalNs.fetch_add(elapsed, std::memory_order_relaxed);
+    qint64 previousMax = m_paintMaxNs.load(std::memory_order_relaxed);
+    while (elapsed > previousMax
+           && !m_paintMaxNs.compare_exchange_weak(previousMax, elapsed, std::memory_order_relaxed)) {
+    }
 }
 
 void CanvasItem::beginStroke(const QPointF &position, float pressure, qint64 timestampMs)
@@ -537,6 +881,10 @@ void CanvasItem::beginStroke(const QPointF &position, float pressure, qint64 tim
     m_activeStroke.origin = screenToWorld(position);
     m_activeStroke.samples.append({QPointF(0, 0), static_cast<float>(m_inputFilter.filteredPressure()), 0});
     m_drawing = true;
+    if (!m_activeStroke.brush.highlighter) {
+        ensureActiveLayer();
+        clearActiveLayer();
+    }
     setDrawingState(true);
     update();
 }
@@ -560,6 +908,10 @@ void CanvasItem::extendStroke(const QPointF &position, float pressure, qint64 ti
     const QPointF offset = world - m_activeStroke.origin;
     const qint64 relativeTimestamp = qMax<qint64>(0, timestampMs - m_strokeStartTimestamp);
     m_activeStroke.samples.append({offset, filteredPressure, relativeTimestamp});
+    if (!m_activeStroke.brush.highlighter) {
+        ensureActiveLayer();
+        bakeActiveSegments();
+    }
     update();
 }
 
@@ -584,6 +936,7 @@ void CanvasItem::finishStroke()
     if (m_controller && !m_activeStroke.samples.isEmpty())
         m_controller->commitStroke(m_activeStroke);
     m_activeStroke = {};
+    clearActiveLayer();
     setDrawingState(false);
     update();
 }

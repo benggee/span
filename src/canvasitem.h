@@ -9,6 +9,7 @@
 #include <QImage>
 #include <QPointer>
 #include <QQuickPaintedItem>
+#include <atomic>
 
 class QPainter;
 class QQuickWindow;
@@ -31,9 +32,18 @@ public:
     QPointF viewCenter() const { return m_center; }
     bool isDrawing() const { return m_drawing || m_erasing; }
     QRectF selectedImageScreenRect() const;
-    int renderCacheBuilds() const { return m_renderCacheBuilds; }
+    int renderCacheBuilds() const { return m_tileBuilds; }
     int cachedStrokeAppends() const { return m_cachedStrokeAppends; }
-    bool renderCacheReady() const { return !m_renderCache.isNull() && !m_renderCacheDirty; }
+    bool renderCacheReady() const;
+    int tileBuilds() const { return m_tileBuilds; }
+    int tileHits() const { return m_tileHits; }
+    int tileEvictions() const { return m_tileEvictions; }
+    int tileCount() const { return m_tiles.size(); }
+    void resetRenderStats();
+    qint64 paintFrames() const { return m_paintCount.load(std::memory_order_relaxed); }
+    qint64 paintTotalNanoseconds() const { return m_paintTotalNs.load(std::memory_order_relaxed); }
+    qint64 paintMaxNanoseconds() const { return m_paintMaxNs.load(std::memory_order_relaxed); }
+    qint64 cacheBuildNanoseconds() const { return m_cacheBuildNs.load(std::memory_order_relaxed); }
 
     Q_INVOKABLE void zoomIn();
     Q_INVOKABLE void zoomOut();
@@ -69,7 +79,13 @@ private:
     void finishErase();
     void zoomAt(const QPointF &anchor, qreal factor);
     void setZoom(qreal zoom, const QPointF &anchor);
+    QPointF viewportWorldOrigin() const;
     void drawStroke(QPainter *painter, const Stroke &stroke, bool preview) const;
+    void drawStrokeMapped(QPainter *painter, const Stroke &stroke, bool preview,
+                          const QPointF &worldToPainter, qreal scale) const;
+    void drawDenseFineStroke(QPainter *painter, const Stroke &stroke, const QVector<InkSample> &dense,
+                             const QPointF &worldToPainter, qreal scale) const;
+    void drawLiveSegment(QPainter *painter, int segmentIndex) const;
     void handleTabletEvent(QTabletEvent *event);
     void forwardTabletAsMouse(QTabletEvent *event);
     bool isOverInteractiveChrome(const QPointF &scenePosition) const;
@@ -77,6 +93,8 @@ private:
     void setDrawingState(bool drawing);
     static QCursor createFineCrossCursor();
     void drawEmbeddedImage(QPainter *painter, const ImageObject &image);
+    void drawEmbeddedImageMapped(QPainter *painter, const ImageObject &image,
+                                 const QPointF &worldToPainter, qreal scale);
     void drawImageSelection(QPainter *painter) const;
     QImage decodedImage(const ImageObject &image);
     QRectF imageScreenRect(const ImageObject &image) const;
@@ -87,10 +105,24 @@ private:
     void continueImageInteraction(const QPointF &position);
     void finishImageInteraction();
     void notifySelectionOverlay();
-    void invalidateRenderCache();
-    void ensureRenderCache();
+    void clearPageTiles();
+    void invalidateTilesUnderWorldRect(const QRectF &worldRect);
+    void ensureRenderTiles();
+    void drawTile(QPainter *painter, quint64 key, qint32 kx, qint32 ky);
+    void drawDocumentToTile(QPainter &painter, qint32 kx, qint32 ky);
     void appendCommittedStrokeToCache(const Stroke &stroke);
-    void drawDocumentToCache(QPainter &painter);
+    QRectF strokeWorldBounds(const Stroke &stroke) const;
+    QRectF tileWorldRect(qint32 kx, qint32 ky) const;
+    QPointF tilePainterOrigin(qint32 kx, qint32 ky) const;
+    QPointF tileScreenShift() const;
+    void ensureActiveLayer();
+    void clearActiveLayer();
+    void bakeActiveSegments();
+    struct PageTile
+    {
+        QImage image;
+        quint64 lastUsed = 0;
+    };
 
     BoardController *m_controller = nullptr;
     QPointF m_center;
@@ -113,12 +145,24 @@ private:
     bool m_tabletForwardedToUi = false;
     QCursor m_fineCrossCursor;
     QHash<QString, QImage> m_imageCache;
-    QImage m_renderCache;
-    bool m_renderCacheDirty = true;
-    bool m_cacheAppendPending = false;
-    int m_renderCacheBuilds = 0;
+    QHash<quint64, PageTile> m_tiles;
+    mutable QHash<QString, QRectF> m_strokeBoundsCache;
+    qreal m_tileZoom = 0.0;
+    qreal m_tileDpr = 0.0;
+    quint64 m_tileClock = 0;
+    int m_tileBuilds = 0;
+    int m_tileHits = 0;
+    int m_tileEvictions = 0;
     int m_cachedStrokeAppends = 0;
-    qreal m_renderCacheDpr = 1.0;
+    bool m_cacheAppendPending = false;
+    QImage m_activeLayer;
+    int m_activeBakedSegments = 0;
+    qreal m_activeLayerZoom = 0.0;
+    qreal m_activeLayerDpr = 0.0;
+    std::atomic<qint64> m_paintCount{0};
+    std::atomic<qint64> m_paintTotalNs{0};
+    std::atomic<qint64> m_paintMaxNs{0};
+    std::atomic<qint64> m_cacheBuildNs{0};
     enum class ImageDragMode { None, Move, Resize };
     ImageDragMode m_imageDragMode = ImageDragMode::None;
     QString m_dragImageId;

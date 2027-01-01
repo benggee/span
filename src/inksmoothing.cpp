@@ -94,6 +94,30 @@ float InkInputFilter::filterPressure(float pressure, qint64 timestampMs)
     return m_filteredPressure;
 }
 
+namespace {
+void appendSmoothedSegment(QVector<InkSample> &result, const QVector<InkSample> &input, int segment,
+                           qreal pixelsPerWorldUnit, bool includeStart)
+{
+    const InkSample &p1 = input.at(segment);
+    const InkSample &p2 = input.at(segment + 1);
+    const InkSample &p0 = segment > 0 ? input.at(segment - 1) : p1;
+    const InkSample &p3 = segment + 2 < input.size() ? input.at(segment + 2) : p2;
+    const qreal screenDistance = QLineF(p1.offset, p2.offset).length() * qMax<qreal>(0.01, pixelsPerWorldUnit);
+    const int steps = qBound(2, static_cast<int>(std::ceil(screenDistance / ScreenSampleSpacing)), 18);
+
+    if (includeStart)
+        result.append(p1);
+    for (int step = 1; step <= steps; ++step) {
+        const qreal t = static_cast<qreal>(step) / steps;
+        InkSample rendered;
+        rendered.offset = catmullRom(p0.offset, p1.offset, p2.offset, p3.offset, t);
+        rendered.pressure = catmullRom(p0.pressure, p1.pressure, p2.pressure, p3.pressure, t);
+        rendered.timestampMs = static_cast<qint64>(p1.timestampMs + (p2.timestampMs - p1.timestampMs) * t);
+        result.append(rendered);
+    }
+}
+}
+
 QVector<InkSample> smoothInkSamples(const QVector<InkSample> &input, qreal pixelsPerWorldUnit)
 {
     if (input.size() <= 1)
@@ -103,23 +127,17 @@ QVector<InkSample> smoothInkSamples(const QVector<InkSample> &input, qreal pixel
     result.reserve(input.size() * 3);
     result.append(input.constFirst());
 
-    for (int i = 0; i + 1 < input.size(); ++i) {
-        const InkSample &p1 = input.at(i);
-        const InkSample &p2 = input.at(i + 1);
-        const InkSample &p0 = i > 0 ? input.at(i - 1) : p1;
-        const InkSample &p3 = i + 2 < input.size() ? input.at(i + 2) : p2;
-        const qreal screenDistance = QLineF(p1.offset, p2.offset).length() * qMax<qreal>(0.01, pixelsPerWorldUnit);
-        const int steps = qBound(2, static_cast<int>(std::ceil(screenDistance / ScreenSampleSpacing)), 18);
+    for (int i = 0; i + 1 < input.size(); ++i)
+        appendSmoothedSegment(result, input, i, pixelsPerWorldUnit, false);
+    return result;
+}
 
-        for (int step = 1; step <= steps; ++step) {
-            const qreal t = static_cast<qreal>(step) / steps;
-            InkSample rendered;
-            rendered.offset = catmullRom(p0.offset, p1.offset, p2.offset, p3.offset, t);
-            rendered.pressure = catmullRom((i > 0 ? p0.pressure : p1.pressure), p1.pressure,
-                                           p2.pressure, (i + 2 < input.size() ? p3.pressure : p2.pressure), t);
-            rendered.timestampMs = static_cast<qint64>(p1.timestampMs + (p2.timestampMs - p1.timestampMs) * t);
-            result.append(rendered);
-        }
-    }
+QVector<InkSample> smoothInkSegment(const QVector<InkSample> &input, int segment, qreal pixelsPerWorldUnit)
+{
+    if (segment < 0 || segment + 1 >= input.size())
+        return {};
+    QVector<InkSample> result;
+    result.reserve(20);
+    appendSmoothedSegment(result, input, segment, pixelsPerWorldUnit, true);
     return result;
 }

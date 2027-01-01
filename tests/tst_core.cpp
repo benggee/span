@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <cmath>
 
 namespace {
 Stroke makeStroke(const QString &id, const QPointF &origin, qreal width = 3.2, bool highlighter = false)
@@ -58,10 +59,12 @@ private slots:
     void newDocumentIsImmediatelyWritableAndSaved();
     void undoRedoAndRestartPreserveUserVisibleResult();
     void pressureAndBrushSurviveRoundTrip();
+    void autosaveCoalescesBurstsAndFlushesOnExit();
     void eraserTargetsInkBeforeHighlightersAndUndoRestores();
     void titleChangeIsPersisted();
     void adaptiveFilterStabilizesJitterAndFollowsFastMotion();
     void curveInterpolationIsDenseContinuousAndKeepsPressureValid();
+    void incrementalCurveSegmentsMatchWholeStrokeSampling();
     void pagesCanBeCreatedRenamedSwitchedDeletedAndReopened();
     void embeddedImagesTransformFlipUndoAndSurviveReopen();
     void versionOneDocumentRemainsReadable();
@@ -104,7 +107,9 @@ void CoreTests::undoRedoAndRestartPreserveUserVisibleResult()
         QCOMPARE(board.strokeCount(), 2);
         QCOMPARE(board.document().strokeAt(1).id, QStringLiteral("second"));
         board.undo();
-        QCOMPARE(board.saveStatus(), QStringLiteral("已保存"));
+        // Autosave is coalesced and runs off the UI thread; "已保存" may only
+        // appear after the background write actually commits.
+        QTRY_COMPARE_WITH_TIMEOUT(board.saveStatus(), QStringLiteral("已保存"), 3000);
     }
 
     BoardController reopened(databasePath);
@@ -140,6 +145,41 @@ void CoreTests::pressureAndBrushSurviveRoundTrip()
     QCOMPARE(stroke.brush.width, 24.0);
     QVERIFY(qFuzzyCompare(stroke.brush.opacity, 0.34));
     QVERIFY(stroke.brush.highlighter);
+}
+
+void CoreTests::autosaveCoalescesBurstsAndFlushesOnExit()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString databasePath = directory.filePath(QStringLiteral("autosave.sqlite"));
+
+    {
+        BoardController board(databasePath);
+        QCOMPARE(board.saveStatus(), QStringLiteral("已保存"));
+        const qint64 initialSaves = board.saveCount();
+        QVERIFY(initialSaves >= 1);
+
+        for (int i = 0; i < 50; ++i) {
+            board.commitStroke(makeStroke(QStringLiteral("burst-%1").arg(i),
+                                          QPointF(i * 3.0, (i % 7) * 2.0)));
+        }
+        QCOMPARE(board.strokeCount(), 50);
+        QCOMPARE(board.saveStatus(), QStringLiteral("保存中"));
+        QTRY_COMPARE_WITH_TIMEOUT(board.saveStatus(), QStringLiteral("已保存"), 3000);
+        // All 50 rapid edits share one coalesced background write.
+        QVERIFY2(board.saveCount() - initialSaves <= 1,
+                 qPrintable(QStringLiteral("saves during burst: %1").arg(board.saveCount() - initialSaves)));
+
+        // The second edit must not wait for the coalescing timer: leaving the
+        // scope must flush the latest committed document.
+        board.commitStroke(makeStroke(QStringLiteral("last"), QPointF(12, 9)));
+        QCOMPARE(board.saveStatus(), QStringLiteral("保存中"));
+    }
+
+    BoardController reopened(databasePath);
+    QCOMPARE(reopened.strokeCount(), 51);
+    QCOMPARE(reopened.document().strokeAt(50).id, QStringLiteral("last"));
+    QCOMPARE(reopened.saveStatus(), QStringLiteral("已保存"));
 }
 
 void CoreTests::eraserTargetsInkBeforeHighlightersAndUndoRestores()
@@ -224,6 +264,34 @@ void CoreTests::curveInterpolationIsDenseContinuousAndKeepsPressureValid()
         QVERIFY(rendered.at(i).pressure >= 0.0F && rendered.at(i).pressure <= 1.0F);
         QVERIFY(QLineF(rendered.at(i - 1).offset, rendered.at(i).offset).length() < 8.0);
     }
+}
+
+void CoreTests::incrementalCurveSegmentsMatchWholeStrokeSampling()
+{
+    QVector<InkSample> input;
+    for (int i = 0; i < 24; ++i) {
+        input.append({QPointF(i * 5.5, 12.0 * std::sin(i * 0.4)), 0.15F + 0.03F * (i % 20),
+                      static_cast<qint64>(i * 9)});
+    }
+    const QVector<InkSample> whole = smoothInkSamples(input, 1.6);
+
+    // The live canvas bakes finished segments one at a time. Reassembling those
+    // segments must produce exactly the same dense curve as the committed stroke.
+    QVector<InkSample> assembled;
+    for (int segment = 0; segment + 1 < input.size(); ++segment) {
+        const QVector<InkSample> part = smoothInkSegment(input, segment, 1.6);
+        QVERIFY(part.size() >= 3);
+        for (int i = segment == 0 ? 0 : 1; i < part.size(); ++i)
+            assembled.append(part.at(i));
+    }
+    QCOMPARE(assembled.size(), whole.size());
+    for (int i = 0; i < whole.size(); ++i) {
+        QVERIFY(QLineF(assembled.at(i).offset, whole.at(i).offset).length() < 0.000001);
+        QVERIFY(qAbs(assembled.at(i).pressure - whole.at(i).pressure) < 0.000001F);
+        QCOMPARE(assembled.at(i).timestampMs, whole.at(i).timestampMs);
+    }
+    QVERIFY(smoothInkSegment(input, -1, 1.6).isEmpty());
+    QVERIFY(smoothInkSegment(input, input.size() - 1, 1.6).isEmpty());
 }
 
 void CoreTests::pagesCanBeCreatedRenamedSwitchedDeletedAndReopened()

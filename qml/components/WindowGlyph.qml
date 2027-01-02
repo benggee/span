@@ -28,14 +28,6 @@ Item {
             ctx.lineCap = "round"
             ctx.lineJoin = "round"
 
-            if (root.kind === "minimize") {
-                ctx.beginPath()
-                ctx.moveTo(4, 10)
-                ctx.lineTo(16, 10)
-                ctx.stroke()
-                return
-            }
-
             if (root.kind === "restore") {
                 ctx.beginPath()
                 // Four corners pointing inward: leave immersive full screen.

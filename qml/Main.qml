@@ -28,10 +28,6 @@ ApplicationWindow {
         }
     }
 
-    function minimizeWindow() {
-        window.showMinimized()
-    }
-
     onVisibilityChanged: {
         // Remember whether full screen should return to a normal or maximized
         // window, but ignore transient minimized/full-screen states.
@@ -150,8 +146,9 @@ ApplicationWindow {
             z: 4
         }
 
-        // Window-level controls stay on the paper so they remain reachable
-        // after the system title bar disappears in immersive full screen.
+        // One window-level button stays on the paper so immersive full screen
+        // can be left after the system title bar disappears. Its glyph changes
+        // from "full screen" to "shrink" while the window is full screen.
         Rectangle {
             id: windowControls
             objectName: "windowControls"
@@ -159,7 +156,7 @@ ApplicationWindow {
             anchors.top: parent.top
             anchors.rightMargin: 27
             anchors.topMargin: 15
-            width: windowControlRow.implicitWidth + 16
+            width: 58
             height: 54
             radius: 18
             color: Theme.toolbar
@@ -167,32 +164,16 @@ ApplicationWindow {
             border.color: Theme.toolbarBorder
             z: 4
 
-            Row {
-                id: windowControlRow
+            ToolButton {
+                id: windowModeButton
+                objectName: "windowModeButton"
                 anchors.centerIn: parent
-                spacing: 2
-
-                ToolButton {
-                    id: fullscreenButton
-                    objectName: "fullscreenButton"
-                    accessibleLabel: window.visibility === Window.FullScreen ? "退出沉浸全屏" : "进入沉浸全屏"
-                    selected: window.visibility === Window.FullScreen
-                    onClicked: window.toggleImmersiveFullscreen()
-                    contentItem: WindowGlyph {
-                        kind: window.visibility === Window.FullScreen ? "restore" : "fullscreen"
-                        color: fullscreenButton.selected ? Theme.accent : Theme.textPrimary
-                    }
-                }
-
-                ToolButton {
-                    id: minimizeButton
-                    objectName: "minimizeButton"
-                    accessibleLabel: "最小化窗口"
-                    onClicked: window.minimizeWindow()
-                    contentItem: WindowGlyph {
-                        kind: "minimize"
-                        color: Theme.textPrimary
-                    }
+                accessibleLabel: window.visibility === Window.FullScreen ? "缩小窗口" : "进入沉浸全屏"
+                selected: window.visibility === Window.FullScreen
+                onClicked: window.toggleImmersiveFullscreen()
+                contentItem: WindowGlyph {
+                    kind: window.visibility === Window.FullScreen ? "restore" : "fullscreen"
+                    color: windowModeButton.selected ? Theme.accent : Theme.textPrimary
                 }
             }
         }

@@ -731,9 +731,9 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
 
     const bool screenshotSaved = saveScreenshot(window, screenshotPath);
 
-    // The title-bar-free full-screen mode must keep both window controls reachable.
-    QQuickItem *fullscreenButton = window->findChild<QQuickItem *>(QStringLiteral("fullscreenButton"));
-    QQuickItem *minimizeButton = window->findChild<QQuickItem *>(QStringLiteral("minimizeButton"));
+    // One button changes role: "full screen" while windowed, "shrink" while
+    // full screen. A separate minimize control is deliberately not present.
+    QQuickItem *windowModeButton = window->findChild<QQuickItem *>(QStringLiteral("windowModeButton"));
     auto clickItem = [window](QQuickItem *item) {
         if (!item || !item->isVisible())
             return false;
@@ -741,13 +741,15 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
         return true;
     };
-    const QPointF fullscreenOrigin = fullscreenButton
-                                         ? fullscreenButton->mapToScene(QPointF(0, 0))
-                                         : QPointF(-1, -1);
-    const bool windowControlsVisible = fullscreenButton && minimizeButton
-                                       && fullscreenButton->isVisible() && minimizeButton->isVisible()
-                                       && fullscreenOrigin.x() > window->width() * 0.7
-                                       && fullscreenOrigin.y() < 120;
+    const QPointF modeOrigin = windowModeButton
+                                   ? windowModeButton->mapToScene(QPointF(0, 0))
+                                   : QPointF(-1, -1);
+    const bool singleWindowControl = windowModeButton
+                                     && !window->findChild<QQuickItem *>(QStringLiteral("fullscreenButton"))
+                                     && !window->findChild<QQuickItem *>(QStringLiteral("minimizeButton"));
+    const bool windowControlsVisible = singleWindowControl && windowModeButton->isVisible()
+                                       && modeOrigin.x() > window->width() * 0.7
+                                       && modeOrigin.y() < 120;
     const QFileInfo screenshotInfo(screenshotPath);
     const QString fullscreenScreenshotPath = screenshotInfo.dir().filePath(
         screenshotInfo.completeBaseName() + QStringLiteral("-fullscreen.png"));
@@ -757,29 +759,16 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
     bool fullscreenExited = false;
     bool fullscreenScreenshotSaved = false;
     if (windowControlsVisible) {
-        clickItem(fullscreenButton);
+        clickItem(windowModeButton);
         QTest::qWait(350);
         fullscreenEntered = window->visibility() == QWindow::FullScreen
                             || (window->windowStates() & Qt::WindowFullScreen);
         if (fullscreenEntered)
             fullscreenScreenshotSaved = saveScreenshot(window, fullscreenScreenshotPath);
-        clickItem(fullscreenButton);
+        clickItem(windowModeButton);
         QTest::qWait(350);
         fullscreenExited = window->visibility() != QWindow::FullScreen
                            && !(window->windowStates() & Qt::WindowFullScreen);
-    }
-
-    bool minimized = false;
-    bool minimizedRestored = false;
-    if (windowControlsVisible) {
-        clickItem(minimizeButton);
-        QTest::qWait(300);
-        minimized = window->visibility() == QWindow::Minimized
-                    || (window->windowStates() & Qt::WindowMinimized);
-        window->showNormal();
-        QTest::qWait(350);
-        minimizedRestored = window->isVisible() && window->visibility() != QWindow::Minimized
-                            && !(window->windowStates() & Qt::WindowMinimized);
     }
 
     bool compactControlsVisible = false;
@@ -788,19 +777,19 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
         const QSize originalSize = window->size();
         window->resize(980, 640);
         QTest::qWait(300);
-        const QPointF compactOrigin = fullscreenButton->mapToScene(QPointF(0, 0));
-        compactControlsVisible = fullscreenButton->isVisible() && minimizeButton->isVisible()
+        const QPointF compactOrigin = windowModeButton->mapToScene(QPointF(0, 0));
+        compactControlsVisible = windowModeButton->isVisible()
                                  && compactOrigin.x() >= 0
-                                 && compactOrigin.x() + fullscreenButton->width() <= window->width()
+                                 && compactOrigin.x() + windowModeButton->width() <= window->width()
                                  && compactOrigin.y() >= 0
-                                 && compactOrigin.y() + fullscreenButton->height() <= window->height();
+                                 && compactOrigin.y() + windowModeButton->height() <= window->height();
         compactScreenshotSaved = saveScreenshot(window, compactScreenshotPath);
         window->resize(originalSize);
         QTest::qWait(300);
     }
     const bool windowControlsWork = windowControlsVisible && fullscreenEntered && fullscreenExited
-                                    && fullscreenScreenshotSaved && minimized && minimizedRestored
-                                    && compactControlsVisible && compactScreenshotSaved;
+                                    && fullscreenScreenshotSaved && compactControlsVisible
+                                    && compactScreenshotSaved;
 
     const bool passed = pagesWork && panned && sidebarWorks && rippleRemoved && nativePenWavesDisabled
                         && imagePasted && imageMoved && imageResized && imageFlipped
@@ -815,7 +804,7 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
                   << " images=1 embedded=1 imageMove=1 imageResize=1 noAnchorJump=1 imageFlip=1 emptyHint=hidden"
                   << " keyboardUndo=1 keyboardRedo=1 wacomSwitch=1 penCursor=1 wacomPressure=1"
                   << " pan=1 sidebar=1 ripple=0 nativePenWaves=0 cursor=16 renderCache=incremental"
-                  << " autosave=settled fullscreen=1 minimize=1 compact=1"
+                  << " autosave=settled windowMode=single fullscreen=1 compact=1"
                   << " builds=" << canvasItem->renderCacheBuilds()
                   << " appends=" << canvasItem->cachedStrokeAppends() << '\n';
     else
@@ -834,7 +823,6 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
                   << " windowControls=" << windowControlsWork
                   << " fullscreenEntered=" << fullscreenEntered << " fullscreenExited=" << fullscreenExited
                   << " fullscreenShot=" << fullscreenScreenshotSaved
-                  << " minimized=" << minimized << " minimizedRestored=" << minimizedRestored
                   << " compact=" << compactControlsVisible << " compactShot=" << compactScreenshotSaved
                   << '\n';
     application.exit(passed ? 0 : 3);

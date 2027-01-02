@@ -169,11 +169,10 @@ ApplicationWindow {
                 objectName: "windowModeButton"
                 anchors.centerIn: parent
                 accessibleLabel: window.visibility === Window.FullScreen ? "缩小窗口" : "进入沉浸全屏"
-                selected: window.visibility === Window.FullScreen
                 onClicked: window.toggleImmersiveFullscreen()
                 contentItem: WindowGlyph {
-                    kind: window.visibility === Window.FullScreen ? "restore" : "fullscreen"
-                    color: windowModeButton.selected ? Theme.accent : Theme.textPrimary
+                    kind: "fullscreen"
+                    color: Theme.textPrimary
                 }
             }
         }
@@ -187,15 +186,31 @@ ApplicationWindow {
             z: 3
 
             ToolButton {
+                id: sidebarToggle
                 objectName: "sidebarToggle"
                 accessibleLabel: window.sidebarOpen ? "收起白板页侧栏" : "显示白板页侧栏"
-                text: window.sidebarOpen ? "‹" : "☰"
-                selected: true
+                selected: window.sidebarOpen
                 width: 42
                 height: 42
                 cornerRadius: Theme.panelRadius
                 anchors.verticalCenter: parent.verticalCenter
                 onClicked: window.sidebarOpen = !window.sidebarOpen
+                contentItem: WindowGlyph {
+                    kind: "menu"
+                    color: Theme.textPrimary
+                }
+                background: Rectangle {
+                    radius: sidebarToggle.cornerRadius
+                    color: sidebarToggle.down
+                           ? Theme.pressed
+                           : sidebarToggle.hovered
+                             ? (sidebarToggle.selected ? Qt.lighter(Theme.accentSoft, 1.2)
+                                                       : Theme.accentSoft)
+                             : sidebarToggle.selected ? Theme.accentSoft : Theme.toolbar
+                    Behavior on color {
+                        ColorAnimation { duration: Theme.fastDuration }
+                    }
+                }
             }
 
             Column {

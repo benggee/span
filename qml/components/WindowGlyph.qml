@@ -3,6 +3,8 @@ import Span
 
 Item {
     id: root
+    // "fullscreen" is the diagonal two-way arrow used for both full screen and
+    // shrink; "menu" is the three-bar sidebar toggle.
     property string kind: "fullscreen"
     property color color: Theme.textPrimary
 
@@ -24,43 +26,37 @@ Item {
             const ctx = getContext("2d")
             ctx.reset()
             ctx.strokeStyle = root.color
-            ctx.lineWidth = 1.7
-            ctx.lineCap = "round"
-            ctx.lineJoin = "round"
 
-            if (root.kind === "restore") {
+            if (root.kind === "menu") {
+                ctx.lineWidth = 2
+                ctx.lineCap = "butt"
                 ctx.beginPath()
-                // Four corners pointing inward: leave immersive full screen.
-                ctx.moveTo(8, 3)
-                ctx.lineTo(8, 8)
-                ctx.lineTo(3, 8)
-                ctx.moveTo(12, 3)
-                ctx.lineTo(12, 8)
-                ctx.lineTo(17, 8)
-                ctx.moveTo(17, 12)
-                ctx.lineTo(12, 12)
-                ctx.lineTo(12, 17)
-                ctx.moveTo(3, 12)
-                ctx.lineTo(8, 12)
-                ctx.lineTo(8, 17)
+                ctx.moveTo(4, 5.5)
+                ctx.lineTo(16, 5.5)
+                ctx.moveTo(4, 10)
+                ctx.lineTo(16, 10)
+                ctx.moveTo(4, 14.5)
+                ctx.lineTo(16, 14.5)
                 ctx.stroke()
                 return
             }
 
+            // One diagonal arrow for both directions, matching OneNote's
+            // full-screen / shrink control.
+            ctx.lineWidth = 1.8
+            ctx.lineCap = "round"
+            ctx.lineJoin = "round"
             ctx.beginPath()
-            // Four corners pointing outward: enter immersive full screen.
-            ctx.moveTo(3, 8)
-            ctx.lineTo(3, 3)
-            ctx.lineTo(8, 3)
-            ctx.moveTo(12, 3)
-            ctx.lineTo(17, 3)
-            ctx.lineTo(17, 8)
-            ctx.moveTo(17, 12)
-            ctx.lineTo(17, 17)
-            ctx.lineTo(12, 17)
-            ctx.moveTo(8, 17)
-            ctx.lineTo(3, 17)
-            ctx.lineTo(3, 12)
+            ctx.moveTo(5, 15)
+            ctx.lineTo(15, 5)
+            ctx.moveTo(15, 5)
+            ctx.lineTo(15, 10)
+            ctx.moveTo(15, 5)
+            ctx.lineTo(10, 5)
+            ctx.moveTo(5, 15)
+            ctx.lineTo(5, 10)
+            ctx.moveTo(5, 15)
+            ctx.lineTo(10, 15)
             ctx.stroke()
         }
     }

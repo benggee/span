@@ -14,6 +14,9 @@ $probeFrames = @{
     'span-ui-probe.png' = 'current-ui.png'
     'span-ui-probe-fullscreen.png' = 'current-ui-fullscreen.png'
     'span-ui-probe-compact.png' = 'current-ui-compact.png'
+    'span-ui-probe-hover-window-mode.png' = 'current-ui-hover-window-mode.png'
+    'span-ui-probe-hover-sidebar.png' = 'current-ui-hover-sidebar.png'
+    'span-ui-probe-hover-sidebar-closed.png' = 'current-ui-hover-sidebar-closed.png'
 }
 $outputDirectory = Join-Path $root 'artifacts\ui'
 foreach ($sourceName in $probeFrames.Keys) {

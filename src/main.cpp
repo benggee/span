@@ -755,16 +755,66 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
         screenshotInfo.completeBaseName() + QStringLiteral("-fullscreen.png"));
     const QString compactScreenshotPath = screenshotInfo.dir().filePath(
         screenshotInfo.completeBaseName() + QStringLiteral("-compact.png"));
+    const QString hoverWindowModeScreenshotPath = screenshotInfo.dir().filePath(
+        screenshotInfo.completeBaseName() + QStringLiteral("-hover-window-mode.png"));
+    const QString hoverSidebarScreenshotPath = screenshotInfo.dir().filePath(
+        screenshotInfo.completeBaseName() + QStringLiteral("-hover-sidebar.png"));
+    const QString hoverSidebarClosedScreenshotPath = screenshotInfo.dir().filePath(
+        screenshotInfo.completeBaseName() + QStringLiteral("-hover-sidebar-closed.png"));
+    const QPoint neutralPoint = canvas->mapToScene(QPointF(canvas->width() * 0.85,
+                                                           canvas->height() * 0.85)).toPoint();
+    auto moveAway = [window, neutralPoint]() {
+        QTest::mouseMove(window, neutralPoint, 10);
+        QTest::qWait(100);
+    };
+    auto hoverAndShoot = [&](QQuickItem *item, const QString &path) {
+        if (!item || !item->isVisible())
+            return false;
+        const QPoint center = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5)).toPoint();
+        QTest::mouseMove(window, center, 10);
+        QTest::qWait(160);
+        return item->property("hovered").toBool() && saveScreenshot(window, path);
+    };
+
+    // The full-screen/shrink icon is the same in both states, and both window
+    // controls expose a hover background.
+    const bool hoverWindowMode = windowControlsVisible
+                                 && hoverAndShoot(windowModeButton, hoverWindowModeScreenshotPath);
+    moveAway();
+    const bool hoverSidebarOpen = sidebarToggle
+                                  && hoverAndShoot(sidebarToggle, hoverSidebarScreenshotPath);
+    bool hoverSidebarClosed = false;
+    if (hoverSidebarOpen) {
+        clickItem(sidebarToggle);
+        QTest::qWait(230);
+        const bool sidebarClosed = !window->property("sidebarOpen").toBool();
+        hoverSidebarClosed = sidebarClosed && sidebarToggle->property("hovered").toBool()
+                             && saveScreenshot(window, hoverSidebarClosedScreenshotPath);
+        clickItem(sidebarToggle);
+        QTest::qWait(230);
+        moveAway();
+    }
+
     bool fullscreenEntered = false;
     bool fullscreenExited = false;
     bool fullscreenScreenshotSaved = false;
+    bool fullscreenHover = false;
     if (windowControlsVisible) {
         clickItem(windowModeButton);
         QTest::qWait(350);
         fullscreenEntered = window->visibility() == QWindow::FullScreen
                             || (window->windowStates() & Qt::WindowFullScreen);
-        if (fullscreenEntered)
+        if (fullscreenEntered) {
+            const QPoint center = windowModeButton
+                                      ->mapToScene(QPointF(windowModeButton->width() * 0.5,
+                                                           windowModeButton->height() * 0.5))
+                                      .toPoint();
+            QTest::mouseMove(window, center, 10);
+            QTest::qWait(160);
+            fullscreenHover = windowModeButton->property("hovered").toBool();
+            moveAway();
             fullscreenScreenshotSaved = saveScreenshot(window, fullscreenScreenshotPath);
+        }
         clickItem(windowModeButton);
         QTest::qWait(350);
         fullscreenExited = window->visibility() != QWindow::FullScreen
@@ -790,10 +840,13 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
     const bool windowControlsWork = windowControlsVisible && fullscreenEntered && fullscreenExited
                                     && fullscreenScreenshotSaved && compactControlsVisible
                                     && compactScreenshotSaved;
+    const bool hoverStylesWork = hoverWindowMode && hoverSidebarOpen && hoverSidebarClosed
+                                 && fullscreenHover;
 
     const bool passed = pagesWork && panned && sidebarWorks && rippleRemoved && nativePenWavesDisabled
                         && imagePasted && imageMoved && imageResized && imageFlipped
                         && renderCacheIncremental && autosaveSettled && windowControlsWork
+                        && hoverStylesWork
                         && fineCursor && penCursorRestored && wacomSwitch && wacomPressure
                         && black && red && marker && keyboardShortcutsWorked
                         && screenshotSaved && board->strokeCount() >= 4
@@ -804,7 +857,7 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
                   << " images=1 embedded=1 imageMove=1 imageResize=1 noAnchorJump=1 imageFlip=1 emptyHint=hidden"
                   << " keyboardUndo=1 keyboardRedo=1 wacomSwitch=1 penCursor=1 wacomPressure=1"
                   << " pan=1 sidebar=1 ripple=0 nativePenWaves=0 cursor=16 renderCache=incremental"
-                  << " autosave=settled windowMode=single fullscreen=1 compact=1"
+                  << " autosave=settled windowMode=single fullscreen=1 compact=1 hover=1"
                   << " builds=" << canvasItem->renderCacheBuilds()
                   << " appends=" << canvasItem->cachedStrokeAppends() << '\n';
     else
@@ -824,7 +877,10 @@ void exerciseDemo(QGuiApplication &application, QQuickWindow *window, const QStr
                   << " fullscreenEntered=" << fullscreenEntered << " fullscreenExited=" << fullscreenExited
                   << " fullscreenShot=" << fullscreenScreenshotSaved
                   << " compact=" << compactControlsVisible << " compactShot=" << compactScreenshotSaved
-                  << '\n';
+                  << " hover=" << hoverStylesWork << " hoverWindowMode=" << hoverWindowMode
+                  << " hoverSidebarOpen=" << hoverSidebarOpen
+                  << " hoverSidebarClosed=" << hoverSidebarClosed
+                  << " fullscreenHover=" << fullscreenHover << '\n';
     application.exit(passed ? 0 : 3);
 }
 }

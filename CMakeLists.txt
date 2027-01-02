@@ -44,6 +44,7 @@ qt_add_qml_module(span
         qml/Main.qml
         qml/Theme.qml
         qml/components/ToolButton.qml
+        qml/components/WindowGlyph.qml
         qml/components/PenGlyph.qml
         qml/components/ToolDock.qml
         qml/components/EraserGlyph.qml

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import Span
 import "components"
 
@@ -15,6 +16,28 @@ ApplicationWindow {
     color: Theme.background
 
     property bool sidebarOpen: true
+    property int windowedVisibility: Window.Windowed
+
+    function toggleImmersiveFullscreen() {
+        if (window.visibility === Window.FullScreen) {
+            window.visibility = window.windowedVisibility
+        } else {
+            if (window.visibility === Window.Windowed || window.visibility === Window.Maximized)
+                window.windowedVisibility = window.visibility
+            window.visibility = Window.FullScreen
+        }
+    }
+
+    function minimizeWindow() {
+        window.showMinimized()
+    }
+
+    onVisibilityChanged: {
+        // Remember whether full screen should return to a normal or maximized
+        // window, but ignore transient minimized/full-screen states.
+        if (visibility === Window.Windowed || visibility === Window.Maximized)
+            windowedVisibility = visibility
+    }
 
     BoardController {
         id: board
@@ -125,6 +148,53 @@ ApplicationWindow {
             anchors.topMargin: 15
             board: board
             z: 4
+        }
+
+        // Window-level controls stay on the paper so they remain reachable
+        // after the system title bar disappears in immersive full screen.
+        Rectangle {
+            id: windowControls
+            objectName: "windowControls"
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.rightMargin: 27
+            anchors.topMargin: 15
+            width: windowControlRow.implicitWidth + 16
+            height: 54
+            radius: 18
+            color: Theme.toolbar
+            border.width: 1
+            border.color: Theme.toolbarBorder
+            z: 4
+
+            Row {
+                id: windowControlRow
+                anchors.centerIn: parent
+                spacing: 2
+
+                ToolButton {
+                    id: fullscreenButton
+                    objectName: "fullscreenButton"
+                    accessibleLabel: window.visibility === Window.FullScreen ? "退出沉浸全屏" : "进入沉浸全屏"
+                    selected: window.visibility === Window.FullScreen
+                    onClicked: window.toggleImmersiveFullscreen()
+                    contentItem: WindowGlyph {
+                        kind: window.visibility === Window.FullScreen ? "restore" : "fullscreen"
+                        color: fullscreenButton.selected ? Theme.accent : Theme.textPrimary
+                    }
+                }
+
+                ToolButton {
+                    id: minimizeButton
+                    objectName: "minimizeButton"
+                    accessibleLabel: "最小化窗口"
+                    onClicked: window.minimizeWindow()
+                    contentItem: WindowGlyph {
+                        kind: "minimize"
+                        color: Theme.textPrimary
+                    }
+                }
+            }
         }
 
         Row {
